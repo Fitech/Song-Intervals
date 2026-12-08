@@ -317,7 +317,7 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
     }, [isPlaying, player]);
 
     const connect = useCallback(() => {
-        window.location.href = 'http://127.0.0.1:3001/auth/login';
+        window.location.href = '/auth/login';
     }, []);
 
     const togglePlay = useCallback(() => {

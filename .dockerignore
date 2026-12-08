@@ -1,0 +1,9 @@
+node_modules
+server/node_modules
+dist
+.git
+.env
+*.log
+*.code-workspace
+build_log.txt
+docs

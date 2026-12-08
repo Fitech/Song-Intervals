@@ -3,20 +3,29 @@ import cors from 'cors';
 import fetch from 'node-fetch';
 import dotenv from 'dotenv';
 import path from 'path';
+import fs from 'fs';
 
 dotenv.config({ path: path.join(process.cwd(), '..', '.env') });
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST || '127.0.0.1';
 
 // Spotify credentials - set these in .env file
 const CLIENT_ID = process.env.SPOTIFY_CLIENT_ID;
 const CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET;
-const REDIRECT_URI = process.env.SPOTIFY_REDIRECT_URI || 'http://localhost:3001/auth/callback';
-const FRONTEND_URI = process.env.FRONTEND_URI || 'http://localhost:3005';
+const PUBLIC_ORIGIN = process.env.PUBLIC_ORIGIN?.replace(/\/+$/, '');
+const REDIRECT_URI =
+    process.env.SPOTIFY_REDIRECT_URI ||
+    (PUBLIC_ORIGIN ? `${PUBLIC_ORIGIN}/auth/callback` : `http://127.0.0.1:${PORT}/auth/callback`);
+const FRONTEND_URI = process.env.FRONTEND_URI || PUBLIC_ORIGIN || 'http://127.0.0.1:3005';
 
 app.use(cors({ origin: FRONTEND_URI, credentials: true }));
 app.use(express.json());
+
+app.get('/health', (_req, res) => {
+    res.json({ ok: true });
+});
 
 // Generate random state for CSRF protection
 function generateRandomString(length: number): string {
@@ -132,7 +141,18 @@ app.post('/auth/refresh', async (req, res) => {
     }
 });
 
-app.listen(Number(PORT), '127.0.0.1', () => {
-    console.log(`Spotify auth server running on http://127.0.0.1:${PORT}`);
-    console.log(`Make sure to set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in .env`);
+// Serve built frontend bundle in production when dist/ exists
+const distDir = path.resolve(process.cwd(), '..', 'dist');
+const indexHtml = path.join(distDir, 'index.html');
+if (fs.existsSync(indexHtml)) {
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+        res.sendFile(indexHtml);
+    });
+}
+
+app.listen(PORT, HOST, () => {
+    console.log(`Song-Intervals server running on http://${HOST}:${PORT}`);
+    console.log(`Frontend URI: ${FRONTEND_URI}`);
+    console.log(`Spotify Redirect URI: ${REDIRECT_URI}`);
 });
