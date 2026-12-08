@@ -751,24 +751,22 @@ body {
   }
 }
 
-/* Spotify Player - Compact Vertical Layout */
+/* Spotify Player - Compact Vertical Layout (Right Corner Stack) */
 .spotify-player {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  padding: 16px 20px;
+  padding: 14px 16px;
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   z-index: 100;
-  min-width: 320px;
-  max-width: 380px;
+  width: 300px;
+  min-width: 0;
+  max-width: none;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
   transition: all 0.3s ease;
 }
@@ -779,8 +777,8 @@ body {
 
 .spotify-player--disconnected {
   justify-content: center;
-  min-width: auto;
-  padding: 20px 32px;
+  width: 300px;
+  padding: 16px 20px;
 }
 
 .spotify-connect-btn {
@@ -804,8 +802,8 @@ body {
 }
 
 .spotify-album-art {
-  width: 120px;
-  height: 120px;
+  width: 96px;
+  height: 96px;
   border-radius: 10px;
   overflow: hidden;
   flex-shrink: 0;
@@ -937,6 +935,234 @@ body {
   border-radius: 2px;
   transition: width 0.2s linear;
   box-shadow: 0 0 8px currentColor;
+}
+
+/* Playlist Selector Bar & Upward Popover */
+.spotify-playlist-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.spotify-playlist-trigger:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.spotify-playlist-trigger-icon {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.spotify-playlist-trigger-text {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-playlist-trigger-caret {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.spotify-playlist-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  right: 0;
+  background: rgba(12, 18, 32, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 14px;
+  padding: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 250;
+}
+
+.spotify-playlist-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.spotify-playlist-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.spotify-playlist-refresh-btn,
+.spotify-playlist-close-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.spotify-playlist-refresh-btn:hover,
+.spotify-playlist-close-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.spotify-playlist-search {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 12px;
+  outline: none;
+}
+
+.spotify-playlist-search:focus {
+  border-color: #1db954;
+}
+
+.spotify-playlist-list {
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.spotify-playlist-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.spotify-playlist-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.spotify-playlist-item.active {
+  background: rgba(29, 185, 84, 0.18);
+  border-color: #1db954;
+}
+
+.spotify-playlist-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+.spotify-playlist-thumb--default {
+  background: linear-gradient(135deg, #10b981, #0ea5e9);
+  color: #040711;
+}
+
+.spotify-playlist-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.spotify-playlist-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-playlist-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-playlist-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.spotify-playlist-custom-form {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.spotify-playlist-custom-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.spotify-playlist-custom-input:focus {
+  border-color: #1db954;
+}
+
+.spotify-playlist-custom-btn {
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: #1db954;
+  border: none;
+  color: #040711;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.spotify-playlist-custom-btn:hover {
+  background: #1ed760;
 }
 
 .text-9xl {
@@ -1178,4 +1404,827 @@ body {
 
 .pattern-actions .pattern-btn {
   flex: 1;
+}
+
+
+/* ============================================================
+   Compact Telemetry & Dubstep Sub-Bass HUD (Peripheral Layout)
+   ============================================================ */
+.telemetry-hud-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 90;
+}
+
+.telemetry-top-pills {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  right: 52px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.th-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(248, 250, 252, 0.85);
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.th-pill:hover {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.th-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.th-pill--connected {
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.th-pill--connected .th-dot {
+  background: #10b981;
+  box-shadow: 0 0 6px #10b981;
+}
+
+.th-pill--demo {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: #10b981;
+  color: #34d399;
+}
+
+.th-pill--auto {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+.th-select {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.85);
+  color: #e2e8f0;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  cursor: pointer;
+}
+
+.th-divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.16);
+  margin: 0 2px;
+}
+
+.telemetry-error-toast {
+  position: fixed;
+  top: 54px;
+  left: 16px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.85);
+  border: 1px solid #f87171;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: auto;
+}
+
+/* Corner Readout Cards - Stacked on sides to keep 3D center & intensity open */
+.telemetry-corner {
+  position: fixed;
+  bottom: 66px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.telemetry-corner--left {
+  left: 20px;
+  align-items: flex-start;
+}
+
+.telemetry-corner--right {
+  right: 20px;
+  align-items: flex-end;
+}
+
+.th-card {
+  width: 244px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(10, 15, 30, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s ease, border-color 0.2s ease;
+}
+
+.th-card--hr {
+  width: 244px;
+}
+
+.th-card--eq {
+  width: 340px;
+  padding: 12px 14px;
+}
+
+.th-card--drop {
+  border-color: #f43f5e;
+  box-shadow: 0 0 22px rgba(244, 63, 94, 0.6);
+  transform: scale(1.02);
+}
+
+/* Audio Spectrum & Interval Signal Explorer */
+.th-eq-header {
+  margin-bottom: 8px;
+}
+
+.th-eq-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.th-segment-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.th-segment-pill--warmup {
+  background: rgba(59, 130, 246, 0.22);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+.th-segment-pill--build {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.th-segment-pill--work {
+  background: rgba(244, 63, 94, 0.28);
+  border: 1px solid rgba(251, 113, 133, 0.7);
+  color: #fecdd3;
+}
+
+.th-auto-btn {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #94a3b8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.th-auto-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.th-auto-btn--on {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #7dd3fc;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.35);
+}
+
+.th-spectrum-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 6px 5px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.th-spectrum-bars {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 3px;
+  height: 62px;
+  align-items: flex-end;
+}
+
+.th-spectrum-col {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.th-spectrum-bar {
+  width: 100%;
+  border-radius: 2px 2px 0 0;
+  transition: height 0.07s ease-out;
+}
+
+.th-spectrum-peak {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  opacity: 0.9;
+}
+
+.th-spectrum-zones {
+  display: grid;
+  grid-template-columns: 4fr 4fr 9fr 7fr;
+  text-align: center;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  line-height: 1;
+}
+
+.th-feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.th-feature-row {
+  display: grid;
+  grid-template-columns: 42px 1fr 32px;
+  align-items: center;
+  gap: 8px;
+}
+
+.th-feature-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #cbd5e1;
+}
+
+.th-feature-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.th-feature-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.08s ease-out;
+}
+
+.th-feature-threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
+}
+
+.th-feature-pct {
+  font-size: 10px;
+  font-weight: 700;
+  color: #e2e8f0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.th-sparkline-box {
+  margin-top: 8px;
+  padding: 6px 6px 4px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.th-sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 44px;
+}
+
+.th-sparkline-empty {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #64748b;
+  text-align: center;
+}
+
+.th-sparkline-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.th-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.th-legend-item i {
+  display: inline-block;
+  width: 7px;
+  height: 3px;
+  border-radius: 1px;
+}
+
+.th-legend-thresh {
+  margin-left: auto;
+  color: rgba(253, 164, 175, 0.85);
+}
+
+/* Full-Width Bottom Ride Intensity Log */
+.telemetry-bottom-timeline {
+  position: fixed;
+  left: 20px;
+  right: 20px;
+  bottom: 10px;
+  height: 46px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(10, 15, 30, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.telemetry-bottom-timeline-track {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.th-timeline-bar-wide {
+  flex: 0 0 12px;
+  border-radius: 2px 2px 0 0;
+  transition: height 0.2s ease, background-color 0.2s ease;
+}
+
+.th-timeline-empty-wide {
+  font-size: 10.5px;
+  color: #64748b;
+  line-height: 1;
+}
+
+.th-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.th-muted {
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.th-zone-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  color: #040711;
+}
+
+.th-card-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.th-card-number {
+  font-size: 2.35rem;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.th-card-unit {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.th-sub-detail {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.th-mini-bar {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.th-mini-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.15s ease-out;
+}
+
+.th-timeline-mini {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 46px;
+  padding-top: 6px;
+}
+
+.th-timeline-bar {
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 2px 2px 0 0;
+  transition: height 0.2s ease;
+}
+
+.th-timeline-empty {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.25;
+}
+
+/* Pattern Recorder Top-Right Pill & Version Selector */
+.pattern-indicator-btn {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(8px);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 200;
+  transition: all 0.2s ease;
+}
+
+.pattern-indicator-btn:hover {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.pattern-indicator-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.pattern-song-item-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+}
+
+.pattern-song-item-card .pattern-song-item {
+  background: transparent;
+  padding: 2px 0;
+  margin-bottom: 0;
+}
+
+.pattern-version-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.pattern-version-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.pattern-version-pill.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #10b981;
+}
+
+.pattern-version-select {
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.pattern-version-pill.active .pattern-version-select {
+  color: #34d399;
+}
+
+.pattern-version-remove {
+  background: transparent;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 12px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.pattern-version-remove:hover {
+  color: #ef4444;
+}
+
+/* SNES USB Controller Modal */
+.snes-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.7);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 320;
+  pointer-events: auto;
+}
+
+.snes-modal {
+  width: 100%;
+  max-width: 470px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 16px;
+  background: rgba(12, 18, 32, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  color: #f8fafc;
+}
+
+.snes-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.snes-modal-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.snes-modal-close {
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.snes-modal-close:hover {
+  color: #ffffff;
+}
+
+.snes-status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.snes-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.snes-dot--connected {
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+}
+
+.snes-status-text {
+  font-size: 12px;
+  color: #e2e8f0;
+  line-height: 1.35;
+}
+
+.snes-active-input {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.snes-active-label {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.snes-active-value {
+  font-weight: 700;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.snes-active-value--on {
+  color: #34d399;
+}
+
+.snes-binding-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 4px;
+}
+
+.snes-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.snes-binding-action {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
+.snes-binding-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.snes-binding-badge {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.snes-rebind-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.snes-rebind-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.snes-rebind-btn--listening {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: #fbbf24;
+  color: #fde68a;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.snes-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.snes-reset-btn,
+.snes-done-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.snes-reset-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+}
+
+.snes-reset-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.snes-done-btn {
+  background: #10b981;
+  border: none;
+  color: #040711;
+  font-weight: 700;
+}
+
+.snes-done-btn:hover {
+  background: #34d399;
+}
+
+@media (max-width: 1100px) {
+  .telemetry-corner {
+    flex-direction: column;
+  }
 }

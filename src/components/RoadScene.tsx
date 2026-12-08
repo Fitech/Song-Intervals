@@ -1,11 +1,21 @@
 import React, { useRef, useMemo } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import type { AudioFrame } from '../hooks/useAudioAnalyzer';
 
 interface RoadSceneProps {
     intensity: number;
     dominantColor: [number, number, number] | null;
+    rpm?: number;
+    sampleAudioFrame?: () => AudioFrame;
 }
+
+const ROAD_WIDTH = 5;
+const START_Z = -50;
+const END_Z = 10;
+const TRACK_LENGTH = END_Z - START_Z;
+const NUM_BAR_PAIRS = 12;
+const BAR_SPACING = TRACK_LENGTH / NUM_BAR_PAIRS;
 
 // Animated Grid Floor with faint white lines moving TOWARD camera
 function GridFloor({ intensity }: { intensity: number }) {
@@ -32,7 +42,6 @@ function GridFloor({ intensity }: { intensity: number }) {
       
       void main() {
         vec2 uv = vUv;
-        // Increase numbers to make grid smaller (100.0 and 40.0)
         uv.y = fract(uv.y * 100.0 + uTime);
         uv.x = fract(uv.x * 40.0);
         
@@ -45,18 +54,19 @@ function GridFloor({ intensity }: { intensity: number }) {
         
         // Faint white color
         vec3 color = vec3(1.0, 1.0, 1.0) * grid * fade * 0.5;
-        gl_FragColor = vec4(color, grid * fade * 0.5    );
+        gl_FragColor = vec4(color, grid * fade * 0.5);
       }
     `,
     }), []);
 
     useFrame((_, delta) => {
         if (materialRef.current) {
+            const safeDelta = Math.min(delta, 0.1);
             // Base speed matches bar speed (15 units/sec)
-            // Scale with intensity: 1.0x at intensity 1, up to 1.5x at intensity 10
+            // Scale smoothly with intensity: 1.0x at intensity 1, up to 1.5x at intensity 10
             const speedMultiplier = 1.0 + (intensity / 10) * 0.5;
             const gridSpeed = 15 * speedMultiplier;
-            materialRef.current.uniforms.uTime.value += delta * gridSpeed;
+            materialRef.current.uniforms.uTime.value += safeDelta * gridSpeed;
         }
     });
 
@@ -77,25 +87,19 @@ function GridFloor({ intensity }: { intensity: number }) {
 
 // Single moving bar that travels toward the camera and rises from ground
 interface MovingBarProps {
-    initialZ: number;
+    offset: number;
+    travelRef: React.MutableRefObject<number>;
     side: 'left' | 'right';
     intensity: number;
-    speed: number;
 }
 
-function MovingBar({ initialZ, side, intensity, speed }: MovingBarProps) {
+function MovingBar({ offset, travelRef, side, intensity }: MovingBarProps) {
     const meshRef = useRef<THREE.Mesh>(null);
-    const zRef = useRef(initialZ);
     // Random phase offset so bars don't all bounce in sync
     const phaseOffset = useRef(Math.random() * Math.PI * 2);
     const timeRef = useRef(0);
 
-    // Constants
-    const roadWidth = 5; // Reduced from 8 to 5 to center bars more
-    const startZ = -50; // Spawn far away
-    const endZ = 10;    // Pass camera
-
-    // Color based on intensity (original logic restored)
+    // Color based on intensity
     let color: THREE.Color;
     if (intensity <= 3) {
         color = new THREE.Color(0x3b82f6); // Blue for recovery
@@ -103,62 +107,53 @@ function MovingBar({ initialZ, side, intensity, speed }: MovingBarProps) {
         color = new THREE.Color(0xfbbf24); // Yellow/orange for moderate
     } else {
         color = new THREE.Color(0xef4444); // Red for high
-    };
+    }
 
     const getEmissiveIntensity = (level: number): number => {
         return 0.8 + (level / 10) * 2;
     };
 
+    const xPos = side === 'left' ? -ROAD_WIDTH : ROAD_WIDTH;
+
     useFrame((_, delta) => {
         if (meshRef.current) {
-            // Update time for bounce animation
-            timeRef.current += delta;
+            const safeDelta = Math.min(delta, 0.1);
 
-            // Move toward camera
-            zRef.current += delta * speed;
+            // Update time for smooth sine-wave bounce animation
+            timeRef.current += safeDelta;
 
-            // Reset when past camera
-            if (zRef.current > endZ) {
-                zRef.current = startZ;
-            }
-
-            meshRef.current.position.z = zRef.current;
+            // Compute deterministic Z position from shared travel distance so bars stay evenly spaced
+            const currentZ = START_Z + ((offset + travelRef.current) % TRACK_LENGTH);
 
             // Base height from intensity
             const baseHeight = 1.5 + intensity * 0.8;
 
-            // Bouncing animation - INCREASED for visibility
-            // Higher intensity = more bounce amplitude and faster frequency
+            // Smooth bouncing animation based purely on intensity
             const bounceAmplitude = 0.3 + (intensity / 10) * 0.8; // 0.3 to 1.1
-            const bounceFrequency = 4 + (intensity / 10) * 4; // 4Hz to 8Hz
+            const bounceFrequency = 4 + (intensity / 10) * 4;     // 4Hz to 8Hz
             const bounce = Math.sin(timeRef.current * bounceFrequency + phaseOffset.current) * bounceAmplitude;
 
             // "Rise from the ground" animation for spawn
-            const appearDistance = 30; // Distance over which they grow
+            const appearDistance = 30;
             const growthProgress = THREE.MathUtils.clamp(
-                (zRef.current - startZ) / appearDistance,
+                (currentZ - START_Z) / appearDistance,
                 0,
                 1
             );
 
-            // Apply scale
-            // Use easeOutQuad for nice pop-up effect
+            // EaseOutQuad for pop-up effect
             const scale = growthProgress * (2 - growthProgress);
 
-            // Combine base height with bounce effect
+            // Combine base height with smooth bounce effect
             const finalHeight = (baseHeight + bounce) * scale;
 
             meshRef.current.scale.y = Math.max(0.01, finalHeight);
-            // Keep bottom anchored to ground (y=0)
-            meshRef.current.position.y = finalHeight / 2;
+            meshRef.current.position.set(xPos, finalHeight / 2, currentZ);
         }
     });
 
-    const xPos = side === 'left' ? -roadWidth : roadWidth;
-
     return (
-        <mesh ref={meshRef} position={[xPos, 0, initialZ]}>
-            {/* Cylinder for softer, rounded appearance */}
+        <mesh ref={meshRef} position-x={xPos}>
             <cylinderGeometry args={[0.5, 0.5, 1, 16]} />
             <meshStandardMaterial
                 color={color}
@@ -176,33 +171,37 @@ interface MovingBarsProps {
 }
 
 function MovingBars({ intensity }: MovingBarsProps) {
-    // Create bar pairs at different initial positions
-    const barConfigs = useMemo(() => {
-        const configs: { initialZ: number; side: 'left' | 'right' }[] = [];
-        const spacing = 8;
-        const numBars = 12;
+    const travelRef = useRef(0);
 
-        for (let i = 0; i < numBars; i++) {
-            const z = -50 + i * spacing;
-            configs.push({ initialZ: z, side: 'left' });
-            configs.push({ initialZ: z, side: 'right' });
+    const barConfigs = useMemo(() => {
+        const configs: { offset: number; side: 'left' | 'right' }[] = [];
+
+        for (let i = 0; i < NUM_BAR_PAIRS; i++) {
+            const offset = i * BAR_SPACING;
+            configs.push({ offset, side: 'left' });
+            configs.push({ offset, side: 'right' });
         }
         return configs;
     }, []);
 
-    // Base speed 15 units/sec, scales with intensity: 1.0x to 1.5x
+    // Base speed 15 units/sec, scales smoothly with intensity: 1.0x to 1.5x
     const speedMultiplier = 1.0 + (intensity / 10) * 0.5;
     const speed = 15 * speedMultiplier;
+
+    useFrame((_, delta) => {
+        const safeDelta = Math.min(delta, 0.1);
+        travelRef.current = (travelRef.current + safeDelta * speed) % TRACK_LENGTH;
+    });
 
     return (
         <>
             {barConfigs.map((config, i) => (
                 <MovingBar
                     key={i}
-                    initialZ={config.initialZ}
+                    offset={config.offset}
+                    travelRef={travelRef}
                     side={config.side}
                     intensity={intensity}
-                    speed={speed}
                 />
             ))}
         </>
@@ -214,14 +213,12 @@ function RecoveryParticles({ intensity }: { intensity: number }) {
     const pointsRef = useRef<THREE.Points>(null);
     const particleCount = 150;
 
-    // Create circular texture for particles
     const particleTexture = useMemo(() => {
         const canvas = document.createElement('canvas');
         canvas.width = 32;
         canvas.height = 32;
         const ctx = canvas.getContext('2d')!;
 
-        // Draw a circle
         const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
         gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
         gradient.addColorStop(0.5, 'rgba(255, 255, 255, 0.5)');
@@ -233,24 +230,21 @@ function RecoveryParticles({ intensity }: { intensity: number }) {
         return new THREE.CanvasTexture(canvas);
     }, []);
 
-    // Create particle geometry with positions
     const particleGeometry = useMemo(() => {
         const geometry = new THREE.BufferGeometry();
         const positions = new Float32Array(particleCount * 3);
 
         for (let i = 0; i < particleCount; i++) {
             const i3 = i * 3;
-            // Spread particles around the scene
-            positions[i3] = (Math.random() - 0.5) * 40;     // x: -20 to 20
-            positions[i3 + 1] = Math.random() * 15;          // y: 0 to 15
-            positions[i3 + 2] = (Math.random() - 0.5) * 60; // z: -30 to 30
+            positions[i3] = (Math.random() - 0.5) * 40;
+            positions[i3 + 1] = Math.random() * 15;
+            positions[i3 + 2] = (Math.random() - 0.5) * 60;
         }
 
         geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
         return geometry;
     }, []);
 
-    // Particle velocities for gentle drift
     const velocities = useMemo(() => {
         const vels = [];
         for (let i = 0; i < particleCount; i++) {
@@ -265,18 +259,16 @@ function RecoveryParticles({ intensity }: { intensity: number }) {
 
     useFrame((_, delta) => {
         if (pointsRef.current) {
+            const safeDelta = Math.min(delta, 0.1);
             const positions = pointsRef.current.geometry.attributes.position.array as Float32Array;
 
-            // Gentle floating animation
             for (let i = 0; i < particleCount; i++) {
                 const i3 = i * 3;
 
-                // Apply velocity
-                positions[i3] += velocities[i].x * delta * 2;
-                positions[i3 + 1] += velocities[i].y * delta * 2;
-                positions[i3 + 2] += velocities[i].z * delta * 2;
+                positions[i3] += velocities[i].x * safeDelta * 2;
+                positions[i3 + 1] += velocities[i].y * safeDelta * 2;
+                positions[i3 + 2] += velocities[i].z * safeDelta * 2;
 
-                // Wrap around boundaries
                 if (positions[i3] > 20) positions[i3] = -20;
                 if (positions[i3] < -20) positions[i3] = 20;
                 if (positions[i3 + 1] > 15) positions[i3 + 1] = 0;
@@ -289,8 +281,6 @@ function RecoveryParticles({ intensity }: { intensity: number }) {
         }
     });
 
-    // Only show particles at low intensity (1-3)
-    // Fade out as intensity increases
     const opacity = intensity <= 3
         ? THREE.MathUtils.mapLinear(intensity, 1, 3, 0.6, 0)
         : 0;
@@ -315,28 +305,22 @@ function RecoveryParticles({ intensity }: { intensity: number }) {
 
 // Main Scene component
 function Scene({ intensity, dominantColor }: { intensity: number; dominantColor: [number, number, number] | null }) {
-    // Convert dominant color to more vibrant fog (60% intensity instead of 20%)
     const fogColor = dominantColor
         ? `rgb(${Math.floor(dominantColor[0] * 0.6)}, ${Math.floor(dominantColor[1] * 0.6)}, ${Math.floor(dominantColor[2] * 0.6)})`
         : '#050510';
 
     return (
         <>
-            {/* Lighting */}
             <ambientLight intensity={0.2} />
             <pointLight position={[0, 10, 0]} intensity={0.5} />
             <pointLight position={[0, 2, 5]} intensity={0.5} color="#ffffff" />
 
-            {/* Fog matches background - tinted with album color */}
             <fog attach="fog" args={[fogColor, 10, 50]} />
 
-            {/* Grid floor */}
             <GridFloor intensity={intensity} />
 
-            {/* Recovery particles - only visible at low intensity */}
             <RecoveryParticles intensity={intensity} />
 
-            {/* Moving intensity bars */}
             <MovingBars intensity={intensity} />
         </>
     );
@@ -347,8 +331,6 @@ export const RoadScene: React.FC<RoadSceneProps> = ({ intensity, dominantColor }
     return (
         <div className="absolute inset-0 z-0">
             <Canvas
-                // Rotation X: 0.05 radians (~3 degrees) looks UP slightly, 
-                // which pushes the horizon/vanishing point DOWN to the center.
                 camera={{
                     position: [0, 3, 10],
                     rotation: [0.05, 0, 0],

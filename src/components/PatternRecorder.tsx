@@ -8,6 +8,8 @@ export const PatternRecorder: React.FC = () => {
         isModalOpen,
         setModalOpen,
         patternLibrary,
+        selectPatternVersion,
+        deletePatternVersion,
         exportLibrary,
         importLibrary,
         deletePattern,
@@ -41,19 +43,42 @@ export const PatternRecorder: React.FC = () => {
     };
 
     const songCount = Object.keys(patternLibrary.songs).length;
+    const activeTrackPattern = currentTrack ? patternLibrary.songs[currentTrack.id] : null;
+    const activeVersionLabel = activeTrackPattern?.versions?.find(
+        (v) => v.id === activeTrackPattern.activeVersionId
+    )?.label;
 
     return (
         <>
-            {/* Indicator Dot */}
+            {/* Top-Right Status Pill + Indicator Dot */}
             <button
                 onClick={() => setModalOpen(!isModalOpen)}
-                className="pattern-indicator"
-                title={isRecording ? 'Recording... (click to manage)' : 'Pattern Manager'}
-                style={{
-                    background: isRecording ? 'rgba(239, 68, 68, 0.7)' : 'rgba(100, 100, 100, 0.4)',
-                    boxShadow: isRecording ? '0 0 8px rgba(239, 68, 68, 0.5)' : 'none'
-                }}
-            />
+                className="pattern-indicator-btn"
+                title={isRecording ? 'Recording... (click to manage)' : 'Pattern Manager (Press R to record)'}
+            >
+                <span
+                    className="pattern-indicator-dot"
+                    style={{
+                        background: isRecording
+                            ? '#ef4444'
+                            : activeTrackPattern
+                              ? '#10b981'
+                              : 'rgba(148, 163, 184, 0.6)',
+                        boxShadow: isRecording
+                            ? '0 0 8px rgba(239, 68, 68, 0.8)'
+                            : activeTrackPattern
+                              ? '0 0 8px rgba(16, 185, 129, 0.6)'
+                              : 'none',
+                    }}
+                />
+                <span className="pattern-indicator-label">
+                    {isRecording
+                        ? 'REC'
+                        : activeTrackPattern
+                          ? `Saved${activeVersionLabel ? ` · ${activeVersionLabel}` : ''}`
+                          : 'Patterns'}
+                </span>
+            </button>
 
             {/* Modal */}
             {isModalOpen && (
@@ -77,16 +102,22 @@ export const PatternRecorder: React.FC = () => {
                             ) : (
                                 <>
                                     <span className="pattern-status-dot" />
-                                    <span>Ready to record</span>
+                                    <span>
+                                        {activeTrackPattern
+                                            ? `Playing saved pattern (${activeTrackPattern.events.length} events)`
+                                            : 'Ready to record (re-recording saves a new version)'}
+                                    </span>
                                 </>
                             )}
                         </div>
 
-                        <p className="pattern-hint">Press 'R' to {isRecording ? 'stop' : 'start'} recording</p>
+                        <p className="pattern-hint">
+                            Press &apos;R&apos; to {isRecording ? 'stop & save new version' : 'start recording'}
+                        </p>
 
                         {isRecording && (
                             <button onClick={stopRecording} className="pattern-btn pattern-btn--stop">
-                                Stop Recording
+                                Stop Recording &amp; Save Version
                             </button>
                         )}
 
@@ -95,25 +126,71 @@ export const PatternRecorder: React.FC = () => {
                             <span>{songCount} song{songCount !== 1 ? 's' : ''} recorded</span>
                         </div>
 
-                        {/* Song List */}
+                        {/* Song List with Version Selector */}
                         {songCount > 0 && (
                             <div className="pattern-song-list">
-                                {Object.values(patternLibrary.songs).map((pattern) => (
-                                    <div key={pattern.trackId} className="pattern-song-item">
-                                        <div className="pattern-song-info">
-                                            <span className="pattern-song-name">{pattern.trackName}</span>
-                                            <span className="pattern-song-artist">{pattern.artistName}</span>
-                                            <span className="pattern-song-events">{pattern.events.length} events</span>
+                                {Object.values(patternLibrary.songs).map((pattern) => {
+                                    const versions = pattern.versions || [];
+                                    return (
+                                        <div key={pattern.trackId} className="pattern-song-item-card">
+                                            <div className="pattern-song-item">
+                                                <div className="pattern-song-info">
+                                                    <span className="pattern-song-name">{pattern.trackName}</span>
+                                                    <span className="pattern-song-artist">{pattern.artistName}</span>
+                                                    <span className="pattern-song-events">
+                                                        {pattern.events.length} events
+                                                        {versions.length > 1 ? ` · ${versions.length} versions` : ''}
+                                                    </span>
+                                                </div>
+                                                <button
+                                                    onClick={() => deletePattern(pattern.trackId)}
+                                                    className="pattern-song-delete"
+                                                    title="Delete all versions of this song"
+                                                >
+                                                    ×
+                                                </button>
+                                            </div>
+
+                                            {/* Version Selector Pills when song has saved versions */}
+                                            {versions.length > 0 && (
+                                                <div className="pattern-version-list">
+                                                    {versions.map((ver) => {
+                                                        const isActive =
+                                                            pattern.activeVersionId === ver.id ||
+                                                            (!pattern.activeVersionId && ver === versions[versions.length - 1]);
+                                                        return (
+                                                            <div
+                                                                key={ver.id}
+                                                                className={`pattern-version-pill ${isActive ? 'active' : ''}`}
+                                                            >
+                                                                <button
+                                                                    onClick={() =>
+                                                                        selectPatternVersion(pattern.trackId, ver.id)
+                                                                    }
+                                                                    className="pattern-version-select"
+                                                                    title={`Use ${ver.label} (${ver.events.length} events)`}
+                                                                >
+                                                                    {ver.label} ({ver.events.length})
+                                                                </button>
+                                                                {versions.length > 1 && (
+                                                                    <button
+                                                                        onClick={() =>
+                                                                            deletePatternVersion(pattern.trackId, ver.id)
+                                                                        }
+                                                                        className="pattern-version-remove"
+                                                                        title={`Delete ${ver.label}`}
+                                                                    >
+                                                                        ×
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
                                         </div>
-                                        <button
-                                            onClick={() => deletePattern(pattern.trackId)}
-                                            className="pattern-song-delete"
-                                            title="Delete pattern"
-                                        >
-                                            ×
-                                        </button>
-                                    </div>
-                                ))}
+                                    );
+                                })}
                             </div>
                         )}
 

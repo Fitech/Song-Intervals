@@ -54,7 +54,7 @@ declare global {
     }
 }
 
-interface SpotifyTrack {
+export interface SpotifyTrack {
     id: string;
     name: string;
     artists: { name: string }[];
@@ -65,6 +65,18 @@ interface SpotifyTrack {
     duration_ms: number;
 }
 
+export interface SpotifyPlaylistItem {
+    id: string;
+    name: string;
+    uri: string;
+    imageUrl: string | null;
+    trackCount: number;
+    ownerName?: string;
+}
+
+const DEFAULT_PLAYLIST_URI = 'spotify:playlist:2yCWTfAD9DUUqa4xyCc9SC';
+const SELECTED_PLAYLIST_STORAGE_KEY = 'spotify_selected_playlist_uri';
+
 interface SpotifyContextType {
     isConnected: boolean;
     isPlaying: boolean;
@@ -74,11 +86,16 @@ interface SpotifyContextType {
     dominantColor: [number, number, number] | null;
     player: Spotify.Player | null;
     deviceId: string | null;
+    playlists: SpotifyPlaylistItem[];
+    isLoadingPlaylists: boolean;
+    selectedPlaylistUri: string;
     connect: () => void;
     togglePlay: () => void;
     nextTrack: () => void;
     previousTrack: () => void;
     playPlaylist: (playlistUri?: string) => void;
+    selectAndPlayPlaylist: (playlistUri: string) => void;
+    refreshPlaylists: () => void;
 }
 
 const SpotifyContext = createContext<SpotifyContextType | null>(null);
@@ -107,6 +124,12 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
     const [duration, setDuration] = useState(0);
     const [dominantColor, setDominantColor] = useState<[number, number, number] | null>(null);
 
+    const [playlists, setPlaylists] = useState<SpotifyPlaylistItem[]>([]);
+    const [isLoadingPlaylists, setIsLoadingPlaylists] = useState(false);
+    const [selectedPlaylistUri, setSelectedPlaylistUri] = useState<string>(() => {
+        return localStorage.getItem(SELECTED_PLAYLIST_STORAGE_KEY) || DEFAULT_PLAYLIST_URI;
+    });
+
     // Check URL for tokens on mount (after OAuth redirect)
     useEffect(() => {
         const params = new URLSearchParams(window.location.search);
@@ -131,6 +154,62 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
         }
     }, []);
 
+    // Fetch user's playlists from Spotify Web API
+    const fetchUserPlaylists = useCallback(async () => {
+        if (!accessToken) return;
+        setIsLoadingPlaylists(true);
+
+        try {
+            const response = await fetch('https://api.spotify.com/v1/me/playlists?limit=50', {
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                },
+            });
+
+            if (!response.ok) {
+                console.error('Failed to fetch playlists:', response.status);
+                setIsLoadingPlaylists(false);
+                return;
+            }
+
+            const data = await response.json();
+            const items: SpotifyPlaylistItem[] = (data.items || [])
+                .filter(Boolean)
+                .map((item: any) => ({
+                    id: item.id,
+                    name: item.name || 'Untitled Playlist',
+                    uri: item.uri,
+                    imageUrl: item.images?.[0]?.url || null,
+                    trackCount: item.tracks?.total ?? 0,
+                    ownerName: item.owner?.display_name || '',
+                }));
+
+            // Ensure the default workout playlist is always available in the list
+            const hasDefault = items.some((p) => p.uri === DEFAULT_PLAYLIST_URI);
+            if (!hasDefault) {
+                items.unshift({
+                    id: '2yCWTfAD9DUUqa4xyCc9SC',
+                    name: 'Default Intervals Workout',
+                    uri: DEFAULT_PLAYLIST_URI,
+                    imageUrl: null,
+                    trackCount: 0,
+                });
+            }
+
+            setPlaylists(items);
+        } catch (err) {
+            console.error('Error fetching Spotify playlists:', err);
+        } finally {
+            setIsLoadingPlaylists(false);
+        }
+    }, [accessToken]);
+
+    useEffect(() => {
+        if (accessToken) {
+            fetchUserPlaylists();
+        }
+    }, [accessToken, fetchUserPlaylists]);
+
     // Extract dominant color from album art
     const extractColor = useCallback(async (imageUrl: string) => {
         try {
@@ -139,7 +218,6 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
             img.src = imageUrl;
 
             img.onload = async () => {
-                // Dynamically import colorthief to avoid type issues
                 const ColorThiefModule = await import('colorthief');
                 const colorThief = new ColorThiefModule.default();
                 const color = colorThief.getColor(img);
@@ -165,7 +243,7 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
             const spotifyPlayer = new Spotify.Player({
                 name: 'Workout App Player',
                 getOAuthToken: (cb: (token: string) => void) => cb(accessToken),
-                volume: 0.5
+                volume: 0.75
             });
 
             spotifyPlayer.addListener('ready', ({ device_id }: { device_id: string }) => {
@@ -197,7 +275,6 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
                 setPosition(state.position);
                 setDuration(track.duration_ms);
 
-                // Extract color from album art
                 if (track.album.images.length > 0) {
                     extractColor(track.album.images[0].url);
                 }
@@ -255,15 +332,15 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
         player?.previousTrack();
     }, [player]);
 
-    // Play a specific playlist (defaults to the workout playlist)
-    const playPlaylist = useCallback(async (playlistUri: string = 'spotify:playlist:2yCWTfAD9DUUqa4xyCc9SC') => {
+    // Play a specific playlist (defaults to currently selected playlist)
+    const playPlaylist = useCallback(async (playlistUri?: string) => {
+        const targetUri = playlistUri || selectedPlaylistUri || DEFAULT_PLAYLIST_URI;
         if (!accessToken || !deviceId) {
             console.error('No access token or device ID');
             return;
         }
 
         try {
-            // Transfer playback to this device and start the playlist
             await fetch(`https://api.spotify.com/v1/me/player/play?device_id=${deviceId}`, {
                 method: 'PUT',
                 headers: {
@@ -271,13 +348,27 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    context_uri: playlistUri,
+                    context_uri: targetUri,
                 })
             });
         } catch (err) {
             console.error('Failed to start playlist:', err);
         }
-    }, [accessToken, deviceId]);
+    }, [accessToken, deviceId, selectedPlaylistUri]);
+
+    // Select a playlist, persist it, and start playing it immediately
+    const selectAndPlayPlaylist = useCallback((playlistUri: string) => {
+        let normalizedUri = playlistUri.trim();
+        // Support pasting a full https://open.spotify.com/playlist/<id> URL
+        const urlMatch = normalizedUri.match(/playlist\/([a-zA-Z0-9]+)/);
+        if (urlMatch) {
+            normalizedUri = `spotify:playlist:${urlMatch[1]}`;
+        }
+
+        setSelectedPlaylistUri(normalizedUri);
+        localStorage.setItem(SELECTED_PLAYLIST_STORAGE_KEY, normalizedUri);
+        playPlaylist(normalizedUri);
+    }, [playPlaylist]);
 
     return (
         <SpotifyContext.Provider
@@ -290,11 +381,16 @@ export const SpotifyProvider: React.FC<SpotifyProviderProps> = ({ children }) =>
                 dominantColor,
                 player,
                 deviceId,
+                playlists,
+                isLoadingPlaylists,
+                selectedPlaylistUri,
                 connect,
                 togglePlay,
                 nextTrack,
                 previousTrack,
-                playPlaylist
+                playPlaylist,
+                selectAndPlayPlaylist,
+                refreshPlaylists: fetchUserPlaylists,
             }}
         >
             {children}

@@ -1,0 +1,663 @@
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+
+const UINT16_MAX = 65536;
+const TICKS_PER_SECOND = 1024;
+const COAST_TIMEOUT_MS = 2500;
+const MAX_VALID_RPM = 230;
+const INITIAL_GATT_ATTEMPTS = 4;
+const RECONNECT_GATT_ATTEMPTS = 3;
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableGattError(err: any, device: any): boolean {
+  if (!device?.gatt?.connected) return true;
+  if (err?.name === 'NetworkError') return true;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('gatt') ||
+    msg.includes('disconnected') ||
+    msg.includes('not connected') ||
+    msg.includes('operation failed')
+  );
+}
+
+interface GattSubscribeOptions {
+  device: any;
+  serviceUuid: string;
+  characteristicUuid: string;
+  onValue: (event: any) => void;
+  maxAttempts: number;
+  baseDelayMs?: number;
+  isCancelled: () => boolean;
+}
+
+async function connectAndSubscribeGatt({
+  device,
+  serviceUuid,
+  characteristicUuid,
+  onValue,
+  maxAttempts,
+  baseDelayMs = 350,
+  isCancelled,
+}: GattSubscribeOptions): Promise<{ characteristic: any }> {
+  let lastError: any = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (isCancelled()) {
+      throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
+    }
+
+    if (attempt > 1) {
+      await sleep(baseDelayMs * attempt);
+      if (isCancelled()) {
+        throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
+      }
+    }
+
+    let attachedCharacteristic: any = null;
+
+    try {
+      const server = await device.gatt.connect();
+      // Give Windows BLE stack a brief moment to settle service discovery after connect
+      await sleep(150);
+
+      if (isCancelled()) {
+        throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
+      }
+
+      if (!server.connected) {
+        throw new Error('GATT Server is disconnected.');
+      }
+
+      const service = await server.getPrimaryService(serviceUuid);
+      const characteristic = await service.getCharacteristic(characteristicUuid);
+
+      characteristic.addEventListener('characteristicvaluechanged', onValue);
+      attachedCharacteristic = characteristic;
+
+      await characteristic.startNotifications();
+      return { characteristic };
+    } catch (err: any) {
+      if (attachedCharacteristic) {
+        try {
+          attachedCharacteristic.removeEventListener('characteristicvaluechanged', onValue);
+        } catch {
+          // ignore listener cleanup errors
+        }
+      }
+
+      lastError = err;
+      if (err?.name === 'AbortError' || isCancelled()) {
+        throw err;
+      }
+
+      if (attempt < maxAttempts && isRetryableGattError(err, device)) {
+        // Force a fresh GATT handshake on next attempt if stuck half-open
+        try {
+          if (device?.gatt?.connected) {
+            device.gatt.disconnect();
+          }
+        } catch {
+          // ignore disconnect errors
+        }
+        continue;
+      }
+
+      throw err;
+    }
+  }
+
+  throw lastError || new Error('GATT connection failed');
+}
+
+export interface HrZoneInfo {
+  zone: number;
+  name: string;
+  color: string;
+  textColor: string;
+  minPct: number;
+  maxPct: number;
+  pctMax: number;
+  normalized: number;
+}
+
+export const HR_ZONES = [
+  { zone: 1, name: 'Recovery', color: '#60a5fa', textColor: '#040711', minPct: 0, maxPct: 0.6 },
+  { zone: 2, name: 'Endurance', color: '#34d399', textColor: '#040711', minPct: 0.6, maxPct: 0.7 },
+  { zone: 3, name: 'Tempo', color: '#fde047', textColor: '#040711', minPct: 0.7, maxPct: 0.8 },
+  { zone: 4, name: 'Threshold', color: '#fb923c', textColor: '#040711', minPct: 0.8, maxPct: 0.9 },
+  { zone: 5, name: 'Redline', color: '#f87171', textColor: '#040711', minPct: 0.9, maxPct: 1.2 },
+];
+
+export interface CscSample {
+  hasWheelData: boolean;
+  hasCrankData: boolean;
+  wheelRevolutions: number | null;
+  lastWheelEventTime: number | null;
+  crankRevolutions: number | null;
+  lastCrankEventTime: number | null;
+}
+
+export function parseCscMeasurement(dataView: DataView): CscSample | null {
+  if (!dataView || dataView.byteLength < 1) return null;
+
+  const flags = dataView.getUint8(0);
+  const hasWheelData = (flags & 0x01) !== 0;
+  const hasCrankData = (flags & 0x02) !== 0;
+
+  let offset = 1;
+  let wheelRevolutions: number | null = null;
+  let lastWheelEventTime: number | null = null;
+  let crankRevolutions: number | null = null;
+  let lastCrankEventTime: number | null = null;
+
+  if (hasWheelData) {
+    if (dataView.byteLength < offset + 6) return null;
+    wheelRevolutions = dataView.getUint32(offset, true);
+    lastWheelEventTime = dataView.getUint16(offset + 4, true);
+    offset += 6;
+  }
+
+  if (hasCrankData) {
+    if (dataView.byteLength < offset + 4) return null;
+    crankRevolutions = dataView.getUint16(offset, true);
+    lastCrankEventTime = dataView.getUint16(offset + 2, true);
+  }
+
+  return {
+    hasWheelData,
+    hasCrankData,
+    wheelRevolutions,
+    lastWheelEventTime,
+    crankRevolutions,
+    lastCrankEventTime,
+  };
+}
+
+export function calculateCadenceRpm(prev: CscSample, curr: CscSample): number | null {
+  if (
+    curr.crankRevolutions === null ||
+    curr.lastCrankEventTime === null ||
+    prev.crankRevolutions === null ||
+    prev.lastCrankEventTime === null
+  ) {
+    return null;
+  }
+
+  const deltaRevs = (curr.crankRevolutions - prev.crankRevolutions + UINT16_MAX) % UINT16_MAX;
+  const deltaTicks = (curr.lastCrankEventTime - prev.lastCrankEventTime + UINT16_MAX) % UINT16_MAX;
+
+  if (deltaRevs === 0 || deltaTicks === 0) return null;
+
+  const deltaSeconds = deltaTicks / TICKS_PER_SECOND;
+  const rawRpm = (deltaRevs / deltaSeconds) * 60;
+
+  if (!Number.isFinite(rawRpm) || rawRpm < 0 || rawRpm > MAX_VALID_RPM) {
+    return null;
+  }
+
+  return rawRpm;
+}
+
+export function parseHeartRateMeasurement(dataView: DataView): number | null {
+  if (!dataView || dataView.byteLength < 2) return null;
+  const flags = dataView.getUint8(0);
+  const is16Bit = (flags & 0x01) !== 0;
+
+  if (is16Bit) {
+    if (dataView.byteLength < 3) return null;
+    return dataView.getUint16(1, true);
+  }
+  return dataView.getUint8(1);
+}
+
+export function getHeartRateZone(hr: number, maxHr = 167): HrZoneInfo {
+  if (!hr || hr <= 0 || !maxHr || maxHr <= 0) {
+    return {
+      zone: 0,
+      name: 'Idle',
+      color: '#334155',
+      textColor: '#e2e8f0',
+      minPct: 0,
+      maxPct: 0,
+      pctMax: 0,
+      normalized: 0,
+    };
+  }
+
+  const pct = hr / maxHr;
+  const pctMax = Math.round(pct * 100);
+  const normalized = Math.max(0, Math.min(1, (pct - 0.45) / 0.55));
+
+  for (let i = HR_ZONES.length - 1; i >= 0; i--) {
+    if (pct >= HR_ZONES[i].minPct) {
+      return { ...HR_ZONES[i], pctMax, normalized };
+    }
+  }
+
+  return { ...HR_ZONES[0], pctMax, normalized };
+}
+
+export function calculateAutoIntensity(
+  rpm: number,
+  hrZone: number,
+  combinedBassPct: number
+): number {
+  if (rpm <= 5 && hrZone <= 1) {
+    return 1;
+  }
+
+  let rpmScore = 1;
+  if (rpm > 0) {
+    rpmScore = 1 + ((rpm - 45) / (115 - 45)) * 8.2;
+    rpmScore = Math.max(1, Math.min(9.8, rpmScore));
+  }
+
+  let blended = rpmScore;
+  if (hrZone > 0 && rpm > 0) {
+    const zoneScore = Math.min(10, Math.max(1, hrZone * 1.9));
+    blended = rpmScore * 0.72 + zoneScore * 0.28;
+  } else if (hrZone > 0 && rpm === 0) {
+    blended = Math.max(1, hrZone * 1.6);
+  }
+
+  if (rpm >= 75 && combinedBassPct >= 50) {
+    const bassBoost = ((combinedBassPct - 50) / 50) * 1.15;
+    blended += bassBoost;
+  }
+
+  return Math.max(1, Math.min(10, Math.round(blended)));
+}
+
+export type SensorStatus = 'disconnected' | 'connecting' | 'connected';
+export type DemoPreset = 'intervalWave' | 'cruise' | 'tempo' | 'dropSprint';
+
+export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
+  const [cadenceStatus, setCadenceStatus] = useState<SensorStatus>('disconnected');
+  const [hrStatus, setHrStatus] = useState<SensorStatus>('disconnected');
+  const [sensorError, setSensorError] = useState<string | null>(null);
+
+  const [rpm, setRpm] = useState(0);
+  const [hr, setHr] = useState(0);
+  const [isDemoMode, setIsDemoMode] = useState(false);
+  const [demoPreset, setDemoPreset] = useState<DemoPreset>('intervalWave');
+
+  const cadenceDeviceRef = useRef<any>(null);
+  const hrDeviceRef = useRef<any>(null);
+  const cadenceCleanupRef = useRef<(() => void) | null>(null);
+  const hrCleanupRef = useRef<(() => void) | null>(null);
+  const cadenceSessionRef = useRef(0);
+  const hrSessionRef = useRef(0);
+  const prevCscSampleRef = useRef<CscSample | null>(null);
+  const lastCrankMovementTimeRef = useRef(0);
+  const smoothedRpmRef = useRef(0);
+
+  const nav = navigator as any;
+  const isBluetoothSupported = typeof navigator !== 'undefined' && Boolean(nav.bluetooth);
+
+  const teardownCadenceConnection = useCallback((disconnectDevice = false) => {
+    if (cadenceCleanupRef.current) {
+      cadenceCleanupRef.current();
+      cadenceCleanupRef.current = null;
+    }
+    if (disconnectDevice && cadenceDeviceRef.current?.gatt?.connected) {
+      try {
+        cadenceDeviceRef.current.gatt.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    }
+  }, []);
+
+  const teardownHrConnection = useCallback((disconnectDevice = false) => {
+    if (hrCleanupRef.current) {
+      hrCleanupRef.current();
+      hrCleanupRef.current = null;
+    }
+    if (disconnectDevice && hrDeviceRef.current?.gatt?.connected) {
+      try {
+        hrDeviceRef.current.gatt.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    }
+  }, []);
+
+  const connectCadence = useCallback(async () => {
+    if (!isBluetoothSupported) {
+      setSensorError('Web Bluetooth requires Chrome or Edge on desktop.');
+      return;
+    }
+
+    let device: any;
+    try {
+      setSensorError(null);
+      device = await nav.bluetooth.requestDevice({
+        filters: [{ services: ['cycling_speed_and_cadence'] }],
+      });
+    } catch (err: any) {
+      if (err?.name !== 'NotFoundError') {
+        setSensorError(err?.message || 'Cadence connection failed');
+      }
+      return;
+    }
+
+    const sessionId = ++cadenceSessionRef.current;
+    const isCancelled = () => cadenceSessionRef.current !== sessionId;
+
+    try {
+      setCadenceStatus('connecting');
+
+      // Clean up any previous cadence listeners (and disconnect if switching devices)
+      teardownCadenceConnection(cadenceDeviceRef.current && cadenceDeviceRef.current !== device);
+      cadenceDeviceRef.current = device;
+      prevCscSampleRef.current = null;
+
+      const handleCscValue = (event: any) => {
+        if (isCancelled()) return;
+        const parsed = parseCscMeasurement(event.target.value);
+        if (!parsed || !parsed.hasCrankData) return;
+
+        const now = Date.now();
+        const prev = prevCscSampleRef.current;
+
+        if (prev) {
+          const calculatedRpm = calculateCadenceRpm(prev, parsed);
+          if (calculatedRpm !== null) {
+            lastCrankMovementTimeRef.current = now;
+            const prevSmooth = smoothedRpmRef.current;
+            const nextSmooth =
+              prevSmooth === 0 ? calculatedRpm : prevSmooth * 0.45 + calculatedRpm * 0.55;
+            smoothedRpmRef.current = nextSmooth;
+            setRpm(Math.round(nextSmooth));
+          }
+        } else {
+          lastCrankMovementTimeRef.current = now;
+        }
+
+        prevCscSampleRef.current = parsed;
+      };
+
+      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+        const { characteristic } = await connectAndSubscribeGatt({
+          device,
+          serviceUuid: 'cycling_speed_and_cadence',
+          characteristicUuid: 'csc_measurement',
+          onValue: handleCscValue,
+          maxAttempts,
+          baseDelayMs,
+          isCancelled,
+        });
+
+        if (isCancelled()) {
+          characteristic.removeEventListener('characteristicvaluechanged', handleCscValue);
+          return;
+        }
+
+        const handleDisconnected = async () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleCscValue);
+          } catch {
+            // ignore cleanup errors
+          }
+
+          if (isCancelled()) return;
+
+          setRpm(0);
+          smoothedRpmRef.current = 0;
+          prevCscSampleRef.current = null;
+          setCadenceStatus('connecting');
+
+          try {
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+          } catch {
+            if (!isCancelled()) {
+              setCadenceStatus('disconnected');
+            }
+          }
+        };
+
+        device.addEventListener('gattserverdisconnected', handleDisconnected);
+        cadenceCleanupRef.current = () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleCscValue);
+          } catch {
+            // ignore cleanup errors
+          }
+        };
+
+        setIsDemoMode(false);
+        setSensorError(null);
+        setCadenceStatus('connected');
+      };
+
+      await subscribeAndMonitor(INITIAL_GATT_ATTEMPTS, 350);
+    } catch (err: any) {
+      if (isCancelled() || err?.name === 'AbortError') return;
+      setCadenceStatus('disconnected');
+      if (err?.name !== 'NotFoundError') {
+        const rawMsg = String(err?.message || 'Cadence connection failed');
+        if (rawMsg.toLowerCase().includes('gatt server is disconnected')) {
+          setSensorError(
+            'Cadence sensor dropped connection while pairing. Spin the pedals to wake it, close other apps using it (e.g. phone/Zwift), and try again.'
+          );
+        } else {
+          setSensorError(rawMsg);
+        }
+      }
+    }
+  }, [isBluetoothSupported, nav, teardownCadenceConnection]);
+
+  const connectHeartRate = useCallback(async () => {
+    if (!isBluetoothSupported) {
+      setSensorError('Web Bluetooth requires Chrome or Edge on desktop.');
+      return;
+    }
+
+    let device: any;
+    try {
+      setSensorError(null);
+      device = await nav.bluetooth.requestDevice({
+        filters: [
+          { services: ['heart_rate'] },
+          { namePrefix: 'Forerunner' },
+          { namePrefix: 'FR' },
+          { namePrefix: 'GARMIN' },
+          { namePrefix: 'Garmin' },
+          { namePrefix: 'HRM' },
+          { namePrefix: 'TICKR' },
+          { namePrefix: 'Wahoo' },
+          { namePrefix: 'Polar' },
+          { namePrefix: 'COOSPO' },
+          { namePrefix: 'Magene' },
+        ],
+        optionalServices: ['heart_rate'],
+      });
+    } catch (err: any) {
+      if (err?.name !== 'NotFoundError') {
+        setSensorError(err?.message || 'HR connection failed');
+      }
+      return;
+    }
+
+    const sessionId = ++hrSessionRef.current;
+    const isCancelled = () => hrSessionRef.current !== sessionId;
+
+    try {
+      setHrStatus('connecting');
+
+      teardownHrConnection(hrDeviceRef.current && hrDeviceRef.current !== device);
+      hrDeviceRef.current = device;
+
+      const handleHrValue = (event: any) => {
+        if (isCancelled()) return;
+        const bpm = parseHeartRateMeasurement(event.target.value);
+        if (bpm !== null && bpm > 0) {
+          setHr(bpm);
+        }
+      };
+
+      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+        const { characteristic } = await connectAndSubscribeGatt({
+          device,
+          serviceUuid: 'heart_rate',
+          characteristicUuid: 'heart_rate_measurement',
+          onValue: handleHrValue,
+          maxAttempts,
+          baseDelayMs,
+          isCancelled,
+        });
+
+        if (isCancelled()) {
+          characteristic.removeEventListener('characteristicvaluechanged', handleHrValue);
+          return;
+        }
+
+        const handleDisconnected = async () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleHrValue);
+          } catch {
+            // ignore cleanup errors
+          }
+
+          if (isCancelled()) return;
+
+          setHr(0);
+          setHrStatus('connecting');
+
+          try {
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+          } catch {
+            if (!isCancelled()) {
+              setHrStatus('disconnected');
+            }
+          }
+        };
+
+        device.addEventListener('gattserverdisconnected', handleDisconnected);
+        hrCleanupRef.current = () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleHrValue);
+          } catch {
+            // ignore cleanup errors
+          }
+        };
+
+        setIsDemoMode(false);
+        setSensorError(null);
+        setHrStatus('connected');
+      };
+
+      await subscribeAndMonitor(INITIAL_GATT_ATTEMPTS, 350);
+    } catch (err: any) {
+      if (isCancelled() || err?.name === 'AbortError') return;
+      setHrStatus('disconnected');
+      const rawMsg = String(err?.message || 'HR connection failed');
+      if (err?.name === 'NotFoundError') {
+        setSensorError(
+          `Connected to ${device?.name || 'device'}, but Heart Rate service (0x180D) is not active. Turn on Broadcast Heart Rate on your watch/sensor and try again.`
+        );
+      } else if (rawMsg.toLowerCase().includes('gatt server is disconnected')) {
+        setSensorError(
+          'HR sensor dropped connection while pairing. Make sure Broadcast HR is active and no other device holds the connection, then try again.'
+        );
+      } else {
+        setSensorError(rawMsg);
+      }
+    }
+  }, [isBluetoothSupported, nav, teardownHrConnection]);
+
+  // Clean up BLE listeners and connections on unmount
+  useEffect(() => {
+    return () => {
+      cadenceSessionRef.current++;
+      hrSessionRef.current++;
+      teardownCadenceConnection(true);
+      teardownHrConnection(true);
+    };
+  }, [teardownCadenceConnection, teardownHrConnection]);
+
+  // Coasting decay when pedals stop
+  useEffect(() => {
+    if (cadenceStatus !== 'connected' || isDemoMode) return undefined;
+
+    const timer = setInterval(() => {
+      const elapsed = Date.now() - lastCrankMovementTimeRef.current;
+      if (elapsed > COAST_TIMEOUT_MS && smoothedRpmRef.current > 0) {
+        const decayed = smoothedRpmRef.current < 5 ? 0 : smoothedRpmRef.current * 0.65;
+        smoothedRpmRef.current = decayed;
+        setRpm(Math.round(decayed));
+      }
+    }, 500);
+
+    return () => clearInterval(timer);
+  }, [cadenceStatus, isDemoMode]);
+
+  // Demo mode simulation
+  useEffect(() => {
+    if (!isDemoMode) return undefined;
+
+    const startTime = Date.now();
+    const tick = () => {
+      const t = (Date.now() - startTime) / 1000;
+      let nextRpm = 80;
+      let nextHr = 145;
+
+      if (demoPreset === 'cruise') {
+        nextRpm = Math.round(66 + Math.sin(t * 0.7) * 3);
+        nextHr = Math.round(maxHr * 0.65 + Math.sin(t * 0.3) * 3);
+      } else if (demoPreset === 'tempo') {
+        nextRpm = Math.round(86 + Math.sin(t * 1.1) * 4);
+        nextHr = Math.round(maxHr * 0.76 + Math.sin(t * 0.4) * 3);
+      } else if (demoPreset === 'dropSprint') {
+        nextRpm = Math.round(114 + Math.sin(t * 2.2) * 5);
+        nextHr = Math.round(maxHr * 0.93 + Math.sin(t * 0.6) * 3);
+      } else {
+        const wave = (Math.sin(t * 0.25) + 1) / 2;
+        nextRpm = Math.round(64 + wave * 52 + Math.sin(t * 1.8) * 2);
+        nextHr = Math.round(maxHr * (0.58 + wave * 0.36) + Math.cos(t * 0.8) * 2);
+      }
+
+      setRpm(nextRpm);
+      setHr(nextHr);
+    };
+
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [isDemoMode, demoPreset]);
+
+  const toggleDemoMode = useCallback(() => {
+    setIsDemoMode((prev) => {
+      const next = !prev;
+      if (!next && cadenceStatus !== 'connected') setRpm(0);
+      if (!next && hrStatus !== 'connected') setHr(0);
+      return next;
+    });
+  }, [cadenceStatus, hrStatus]);
+
+  const speed = useMemo(() => Number((rpm * speedFactor).toFixed(1)), [rpm, speedFactor]);
+  const hrZone = useMemo(() => getHeartRateZone(hr, maxHr), [hr, maxHr]);
+
+  return {
+    cadenceStatus,
+    hrStatus,
+    sensorError,
+    rpm,
+    speed,
+    hr,
+    hrZone,
+    isDemoMode,
+    demoPreset,
+    setDemoPreset,
+    connectCadence,
+    connectHeartRate,
+    toggleDemoMode,
+  };
+}

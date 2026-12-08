@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSpotify } from '../context/SpotifyContext';
 
 export const SpotifyPlayer: React.FC = () => {
@@ -9,12 +9,21 @@ export const SpotifyPlayer: React.FC = () => {
         position,
         duration,
         dominantColor,
+        playlists,
+        isLoadingPlaylists,
+        selectedPlaylistUri,
         connect,
         togglePlay,
         nextTrack,
         previousTrack,
-        playPlaylist
+        playPlaylist,
+        selectAndPlayPlaylist,
+        refreshPlaylists
     } = useSpotify();
+
+    const [isPickerOpen, setIsPickerOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [customUriInput, setCustomUriInput] = useState('');
 
     const formatTime = (ms: number) => {
         const seconds = Math.floor(ms / 1000);
@@ -47,6 +56,43 @@ export const SpotifyPlayer: React.FC = () => {
         }
     };
 
+    const parsePlaylistInput = (raw: string): string | null => {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        if (trimmed.startsWith('spotify:playlist:')) {
+            return trimmed;
+        }
+        const match = trimmed.match(/open\.spotify\.com\/playlist\/([a-zA-Z0-9]+)/);
+        if (match && match[1]) {
+            return `spotify:playlist:${match[1]}`;
+        }
+        if (/^[a-zA-Z0-9]{22}$/.test(trimmed)) {
+            return `spotify:playlist:${trimmed}`;
+        }
+        return null;
+    };
+
+    const handleCustomPlaylistSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        const uri = parsePlaylistInput(customUriInput);
+        if (uri) {
+            selectAndPlayPlaylist(uri);
+            setCustomUriInput('');
+            setIsPickerOpen(false);
+        }
+    };
+
+    const activePlaylist = playlists.find(p => p.uri === selectedPlaylistUri);
+    const activePlaylistLabel = activePlaylist
+        ? activePlaylist.name
+        : selectedPlaylistUri === 'spotify:playlist:2yCWTfAD9DUUqa4xyCc9SC'
+            ? 'Default Intervals Workout'
+            : 'Custom Playlist';
+
+    const filteredPlaylists = playlists.filter(p =>
+        p.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+    );
+
     if (!isConnected) {
         return (
             <div className="spotify-player spotify-player--disconnected" style={bgStyle}>
@@ -62,6 +108,126 @@ export const SpotifyPlayer: React.FC = () => {
 
     return (
         <div className="spotify-player" style={bgStyle}>
+            {/* Playlist Picker Popover (opens upward) */}
+            {isPickerOpen && (
+                <div className="spotify-playlist-popover">
+                    <div className="spotify-playlist-popover-header">
+                        <span>SELECT PLAYLIST</span>
+                        <div className="spotify-playlist-popover-actions">
+                            <button
+                                type="button"
+                                className="spotify-playlist-refresh-btn"
+                                onClick={refreshPlaylists}
+                                title="Refresh playlists"
+                            >
+                                ↻
+                            </button>
+                            <button
+                                type="button"
+                                className="spotify-playlist-close-btn"
+                                onClick={() => setIsPickerOpen(false)}
+                            >
+                                ×
+                            </button>
+                        </div>
+                    </div>
+
+                    <input
+                        type="text"
+                        className="spotify-playlist-search"
+                        placeholder="Filter your playlists..."
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                    />
+
+                    <div className="spotify-playlist-list">
+                        {/* Built-in Default Workout Playlist */}
+                        <button
+                            type="button"
+                            className={`spotify-playlist-item ${selectedPlaylistUri === 'spotify:playlist:2yCWTfAD9DUUqa4xyCc9SC' ? 'active' : ''}`}
+                            onClick={() => {
+                                selectAndPlayPlaylist('spotify:playlist:2yCWTfAD9DUUqa4xyCc9SC');
+                                setIsPickerOpen(false);
+                            }}
+                        >
+                            <div className="spotify-playlist-thumb spotify-playlist-thumb--default">⚡</div>
+                            <div className="spotify-playlist-meta">
+                                <div className="spotify-playlist-title">Default Intervals Workout</div>
+                                <div className="spotify-playlist-sub">Built-in workout playlist</div>
+                            </div>
+                        </button>
+
+                        {isLoadingPlaylists && (
+                            <div className="spotify-playlist-empty">Loading your Spotify playlists...</div>
+                        )}
+
+                        {!isLoadingPlaylists && filteredPlaylists.length === 0 && (
+                            <div className="spotify-playlist-empty">
+                                {playlists.length === 0
+                                    ? 'No playlists found on your account.'
+                                    : 'No matching playlists.'}
+                            </div>
+                        )}
+
+                        {filteredPlaylists.map(pl => {
+                            const isSelected = pl.uri === selectedPlaylistUri;
+                            return (
+                                <button
+                                    type="button"
+                                    key={pl.id}
+                                    className={`spotify-playlist-item ${isSelected ? 'active' : ''}`}
+                                    onClick={() => {
+                                        selectAndPlayPlaylist(pl.uri);
+                                        setIsPickerOpen(false);
+                                    }}
+                                >
+                                    {pl.imageUrl ? (
+                                        <img
+                                            src={pl.imageUrl}
+                                            alt={pl.name}
+                                            className="spotify-playlist-thumb"
+                                        />
+                                    ) : (
+                                        <div className="spotify-playlist-thumb">♪</div>
+                                    )}
+                                    <div className="spotify-playlist-meta">
+                                        <div className="spotify-playlist-title">{pl.name}</div>
+                                        <div className="spotify-playlist-sub">
+                                            {pl.trackCount} tracks{pl.ownerName ? ` • ${pl.ownerName}` : ''}
+                                        </div>
+                                    </div>
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    <form onSubmit={handleCustomPlaylistSubmit} className="spotify-playlist-custom-form">
+                        <input
+                            type="text"
+                            className="spotify-playlist-custom-input"
+                            placeholder="Or paste Spotify playlist link / URI..."
+                            value={customUriInput}
+                            onChange={e => setCustomUriInput(e.target.value)}
+                        />
+                        <button type="submit" className="spotify-playlist-custom-btn">
+                            Play
+                        </button>
+                    </form>
+                </div>
+            )}
+
+            {/* Compact Playlist Selector Bar */}
+            <button
+                type="button"
+                className="spotify-playlist-trigger"
+                onClick={() => setIsPickerOpen(prev => !prev)}
+                title="Change Spotify playlist"
+            >
+                <span className="spotify-playlist-trigger-icon">☰</span>
+                <span className="spotify-playlist-trigger-text">{activePlaylistLabel}</span>
+                <span className="spotify-playlist-trigger-caret">{isPickerOpen ? '▾' : '▴'}</span>
+            </button>
+
             {/* Album Art - on top */}
             <div className="spotify-album-art">
                 {currentTrack?.album.images[0] ? (

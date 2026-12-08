@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { usePattern } from '../context/PatternContext';
+import type { PatternEvent } from '../context/PatternContext';
 import { useSpotify } from '../context/SpotifyContext';
 
 interface UseSongPatternProps {
@@ -8,67 +9,95 @@ interface UseSongPatternProps {
 }
 
 export const useSongPattern = ({ onIntensityChange, onMessageTrigger }: UseSongPatternProps) => {
-    const { getPatternForTrack, getDefaultPattern } = usePattern();
+    const { patternLibrary, getPatternForTrack, getDefaultPattern } = usePattern();
     const { currentTrack, position, isPlaying } = useSpotify();
 
     const lastTrackIdRef = useRef<string | null>(null);
-    const appliedEventsRef = useRef<Set<number>>(new Set());
-    const currentPatternRef = useRef<{ trackId: string; events: { timestamp: number; type: string; data: unknown }[] } | null>(null);
+    const lastPositionRef = useRef<number>(0);
+    const lastAppliedIntensityIdxRef = useRef<number>(-1);
+    const appliedMessagesRef = useRef<Set<number>>(new Set());
+    const currentPatternRef = useRef<{ trackId: string; events: PatternEvent[]; isCustom: boolean } | null>(null);
 
-    // Load pattern when track changes
+    // Load or refresh pattern whenever the track OR the saved pattern library changes
     useEffect(() => {
         if (!currentTrack) {
             lastTrackIdRef.current = null;
             currentPatternRef.current = null;
-            appliedEventsRef.current.clear();
+            lastAppliedIntensityIdxRef.current = -1;
+            appliedMessagesRef.current.clear();
             return;
         }
 
-        if (currentTrack.id !== lastTrackIdRef.current) {
-            lastTrackIdRef.current = currentTrack.id;
-            appliedEventsRef.current.clear();
+        const isNewTrack = currentTrack.id !== lastTrackIdRef.current;
+        lastTrackIdRef.current = currentTrack.id;
 
-            const pattern = getPatternForTrack(currentTrack.id);
-            if (pattern) {
-                console.log(`Loaded pattern for: ${currentTrack.name} (${pattern.events.length} events)`);
-                currentPatternRef.current = { trackId: currentTrack.id, events: pattern.events };
-            } else {
-                console.log(`Using default pattern for: ${currentTrack.name}`);
-                currentPatternRef.current = { trackId: currentTrack.id, events: getDefaultPattern() };
-            }
+        const savedPattern = getPatternForTrack(currentTrack.id);
+        const rawEvents = savedPattern ? savedPattern.events : getDefaultPattern();
+        const sortedEvents = [...rawEvents].sort((a, b) => a.timestamp - b.timestamp);
+
+        currentPatternRef.current = {
+            trackId: currentTrack.id,
+            events: sortedEvents,
+            isCustom: Boolean(savedPattern),
+        };
+
+        // Reset applied state when track changes or when a pattern is newly saved/switched
+        lastAppliedIntensityIdxRef.current = -1;
+        if (isNewTrack) {
+            appliedMessagesRef.current.clear();
+            lastPositionRef.current = 0;
         }
-    }, [currentTrack, getPatternForTrack, getDefaultPattern]);
+    }, [currentTrack, patternLibrary, getPatternForTrack, getDefaultPattern]);
 
-    // Apply events based on playback position
+    // Apply intensity and message events based on playback position
     useEffect(() => {
         if (!isPlaying || !currentPatternRef.current) return;
 
-        const pattern = currentPatternRef.current;
+        // If user restarted the song or seeked backward by >1.5s, reset applied markers
+        if (position < lastPositionRef.current - 1500) {
+            lastAppliedIntensityIdxRef.current = -1;
+            appliedMessagesRef.current.clear();
+        }
+        lastPositionRef.current = position;
 
-        for (let i = 0; i < pattern.events.length; i++) {
-            const event = pattern.events[i];
+        const { events } = currentPatternRef.current;
 
-            // Skip already applied events
-            if (appliedEventsRef.current.has(i)) continue;
-
-            // Check if we've passed this event's timestamp (with 500ms tolerance)
-            if (position >= event.timestamp && position < event.timestamp + 1000) {
-                appliedEventsRef.current.add(i);
-
+        // 1. Find the most recent intensity event at or before the current playback position
+        let latestIntensityIdx = -1;
+        for (let i = 0; i < events.length; i++) {
+            const event = events[i];
+            if (event.timestamp <= position) {
                 if (event.type === 'intensity') {
-                    const data = event.data as { level: number };
-                    onIntensityChange(data.level);
-                } else if (event.type === 'message') {
+                    latestIntensityIdx = i;
+                }
+                // 2. Trigger any message events within a 2.5s window (handles 1s Spotify polling jitter)
+                if (
+                    event.type === 'message' &&
+                    !appliedMessagesRef.current.has(i) &&
+                    position - event.timestamp <= 2500
+                ) {
+                    appliedMessagesRef.current.add(i);
                     const data = event.data as { text: string };
                     onMessageTrigger(data.text);
                 }
+            } else {
+                break;
             }
+        }
+
+        if (
+            latestIntensityIdx !== -1 &&
+            latestIntensityIdx !== lastAppliedIntensityIdxRef.current
+        ) {
+            lastAppliedIntensityIdxRef.current = latestIntensityIdx;
+            const data = events[latestIntensityIdx].data as { level: number };
+            onIntensityChange(data.level);
         }
     }, [position, isPlaying, onIntensityChange, onMessageTrigger]);
 
-    // Reset applied events when seeking backward
     const resetAppliedEvents = useCallback(() => {
-        appliedEventsRef.current.clear();
+        lastAppliedIntensityIdxRef.current = -1;
+        appliedMessagesRef.current.clear();
     }, []);
 
     return { resetAppliedEvents };
