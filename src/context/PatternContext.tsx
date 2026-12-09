@@ -1,5 +1,7 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
+
+export type PatternSyncStatus = 'loading' | 'synced' | 'saving' | 'offline';
 
 // Types
 export interface IntensityEvent {
@@ -57,6 +59,7 @@ interface PatternContextType {
     exportLibrary: () => void;
     importLibrary: (json: string) => boolean;
     deletePattern: (trackId: string) => void;
+    syncStatus: PatternSyncStatus;
     isModalOpen: boolean;
     setModalOpen: (open: boolean) => void;
 }
@@ -155,12 +158,63 @@ function mergeRecordedSongVersion(
     };
 }
 
+function mergeLibraries(
+    serverLib: PatternLibrary,
+    localLib: PatternLibrary
+): { merged: PatternLibrary; localHadExtra: boolean } {
+    const songs: Record<string, SongPattern> = { ...(serverLib.songs || {}) };
+    let localHadExtra = false;
+
+    for (const [trackId, localSong] of Object.entries(localLib.songs || {})) {
+        const serverSong = songs[trackId];
+        if (!serverSong) {
+            songs[trackId] = localSong;
+            localHadExtra = true;
+            continue;
+        }
+        const serverVersions = serverSong.versions?.length || 1;
+        const localVersions = localSong.versions?.length || 1;
+        if (
+            localVersions > serverVersions ||
+            (localVersions === serverVersions &&
+                (localSong.recordedAt || 0) > (serverSong.recordedAt || 0))
+        ) {
+            songs[trackId] = localSong;
+            localHadExtra = true;
+        }
+    }
+
+    const defaultPattern =
+        serverLib.defaultPattern && serverLib.defaultPattern.length > 0
+            ? serverLib.defaultPattern
+            : localLib.defaultPattern && localLib.defaultPattern.length > 0
+                ? localLib.defaultPattern
+                : defaultLibrary.defaultPattern;
+
+    return {
+        merged: {
+            version: serverLib.version || localLib.version || '1.0',
+            songs,
+            defaultPattern,
+        },
+        localHadExtra,
+    };
+}
+
 export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) => {
     const [patternLibrary, setPatternLibrary] = useState<PatternLibrary>(() => {
         try {
             const stored = localStorage.getItem(STORAGE_KEY);
             if (stored) {
-                return JSON.parse(stored);
+                const parsed = JSON.parse(stored) as PatternLibrary;
+                return {
+                    version: parsed.version || '1.0',
+                    songs: parsed.songs || {},
+                    defaultPattern:
+                        parsed.defaultPattern && parsed.defaultPattern.length > 0
+                            ? parsed.defaultPattern
+                            : defaultLibrary.defaultPattern,
+                };
             }
         } catch (e) {
             console.error('Failed to load pattern library:', e);
@@ -171,14 +225,94 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
     const [isRecording, setIsRecording] = useState(false);
     const [currentSongPattern, setCurrentSongPattern] = useState<SongPattern | null>(null);
     const [isModalOpen, setModalOpen] = useState(false);
+    const [syncStatus, setSyncStatus] = useState<PatternSyncStatus>('loading');
+
+    const patternLibraryRef = useRef<PatternLibrary>(patternLibrary);
+    const pendingServerSaveRef = useRef(false);
+
+    useEffect(() => {
+        patternLibraryRef.current = patternLibrary;
+    }, [patternLibrary]);
+
+    const persistToServer = useCallback(async (lib: PatternLibrary) => {
+        setSyncStatus('saving');
+        try {
+            const res = await fetch('/api/patterns', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(lib),
+            });
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
+            setSyncStatus('synced');
+        } catch (err) {
+            console.error('Failed to sync pattern library to server:', err);
+            setSyncStatus('offline');
+        }
+    }, []);
+
+    // Hydrate from server on mount (merging any local-only patterns safely)
+    useEffect(() => {
+        let cancelled = false;
+
+        const hydrateFromServer = async () => {
+            try {
+                const res = await fetch('/api/patterns');
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const data = (await res.json()) as { library: PatternLibrary | null };
+                if (cancelled) return;
+
+                const localLib = patternLibraryRef.current;
+                if (data.library && data.library.songs) {
+                    const { merged, localHadExtra } = mergeLibraries(data.library, localLib);
+                    setPatternLibrary(merged);
+                    if (localHadExtra) {
+                        await persistToServer(merged);
+                    } else {
+                        setSyncStatus('synced');
+                    }
+                } else if (Object.keys(localLib.songs).length > 0) {
+                    await persistToServer(localLib);
+                } else {
+                    setSyncStatus('synced');
+                }
+            } catch (err) {
+                console.error('Failed to load pattern library from server:', err);
+                if (!cancelled) {
+                    setSyncStatus('offline');
+                }
+            }
+        };
+
+        hydrateFromServer();
+        return () => {
+            cancelled = true;
+        };
+    }, [persistToServer]);
+
+    const updatePatternLibrary = useCallback(
+        (updater: PatternLibrary | ((prev: PatternLibrary) => PatternLibrary)) => {
+            pendingServerSaveRef.current = true;
+            setPatternLibrary(updater);
+        },
+        []
+    );
 
     useEffect(() => {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(patternLibrary));
         } catch (e) {
-            console.error('Failed to save pattern library:', e);
+            console.error('Failed to save pattern library to localStorage:', e);
         }
-    }, [patternLibrary]);
+
+        if (pendingServerSaveRef.current) {
+            pendingServerSaveRef.current = false;
+            persistToServer(patternLibrary);
+        }
+    }, [patternLibrary, persistToServer]);
 
     const startRecording = useCallback((trackId: string, trackName: string, artistName: string, duration: number) => {
         setIsRecording(true);
@@ -196,7 +330,7 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
 
     const stopRecording = useCallback(() => {
         if (currentSongPattern && currentSongPattern.events.length > 0) {
-            setPatternLibrary(prev => {
+            updatePatternLibrary(prev => {
                 const existing = prev.songs[currentSongPattern.trackId];
                 const merged = mergeRecordedSongVersion(existing, currentSongPattern);
                 return {
@@ -211,11 +345,11 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
         }
         setIsRecording(false);
         setCurrentSongPattern(null);
-    }, [currentSongPattern]);
+    }, [currentSongPattern, updatePatternLibrary]);
 
     const saveAndStartNew = useCallback((trackId: string, trackName: string, artistName: string, duration: number) => {
         if (currentSongPattern && currentSongPattern.events.length > 0) {
-            setPatternLibrary(prev => {
+            updatePatternLibrary(prev => {
                 const existing = prev.songs[currentSongPattern.trackId];
                 const merged = mergeRecordedSongVersion(existing, currentSongPattern);
                 return {
@@ -239,7 +373,7 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
             playCount: 0
         });
         console.log(`Started recording new track: ${trackName}`);
-    }, [currentSongPattern]);
+    }, [currentSongPattern, updatePatternLibrary]);
 
     const recordEvent = useCallback((event: PatternEvent) => {
         if (!isRecording || !currentSongPattern) return;
@@ -254,7 +388,7 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
     }, [isRecording, currentSongPattern]);
 
     const selectPatternVersion = useCallback((trackId: string, versionId: string) => {
-        setPatternLibrary(prev => {
+        updatePatternLibrary(prev => {
             const song = prev.songs[trackId];
             if (!song || !song.versions) return prev;
             const targetVersion = song.versions.find(v => v.id === versionId);
@@ -273,10 +407,10 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
                 },
             };
         });
-    }, []);
+    }, [updatePatternLibrary]);
 
     const deletePatternVersion = useCallback((trackId: string, versionId: string) => {
-        setPatternLibrary(prev => {
+        updatePatternLibrary(prev => {
             const song = prev.songs[trackId];
             if (!song || !song.versions || song.versions.length <= 1) {
                 // If only 1 version exists, remove the whole song pattern
@@ -304,7 +438,7 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
                 },
             };
         });
-    }, []);
+    }, [updatePatternLibrary]);
 
     const getPatternForTrack = useCallback((trackId: string): SongPattern | null => {
         return patternLibrary.songs[trackId] || null;
@@ -329,21 +463,28 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
         try {
             const imported = JSON.parse(json) as PatternLibrary;
             if (imported.version && imported.songs) {
-                setPatternLibrary(imported);
+                updatePatternLibrary({
+                    version: imported.version,
+                    songs: imported.songs,
+                    defaultPattern:
+                        imported.defaultPattern && imported.defaultPattern.length > 0
+                            ? imported.defaultPattern
+                            : defaultLibrary.defaultPattern,
+                });
                 return true;
             }
         } catch (e) {
             console.error('Failed to import library:', e);
         }
         return false;
-    }, []);
+    }, [updatePatternLibrary]);
 
     const deletePattern = useCallback((trackId: string) => {
-        setPatternLibrary(prev => {
+        updatePatternLibrary(prev => {
             const { [trackId]: _, ...rest } = prev.songs;
             return { ...prev, songs: rest };
         });
-    }, []);
+    }, [updatePatternLibrary]);
 
     return (
         <PatternContext.Provider
@@ -362,6 +503,7 @@ export const PatternProvider: React.FC<PatternProviderProps> = ({ children }) =>
                 exportLibrary,
                 importLibrary,
                 deletePattern,
+                syncStatus,
                 isModalOpen,
                 setModalOpen
             }}

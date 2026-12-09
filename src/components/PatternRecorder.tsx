@@ -13,6 +13,7 @@ export const PatternRecorder: React.FC = () => {
         exportLibrary,
         importLibrary,
         deletePattern,
+        syncStatus,
         stopRecording
     } = usePattern();
 
@@ -122,8 +123,17 @@ export const PatternRecorder: React.FC = () => {
                         )}
 
                         {/* Library Stats */}
-                        <div className="pattern-library-info">
+                        <div className="pattern-library-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span>{songCount} song{songCount !== 1 ? 's' : ''} recorded</span>
+                            <span style={{ fontSize: '11px', color: syncStatus === 'synced' ? '#34d399' : syncStatus === 'offline' ? '#fbbf24' : '#94a3b8' }}>
+                                {syncStatus === 'synced'
+                                    ? '● Synced to server'
+                                    : syncStatus === 'saving'
+                                      ? 'Saving to server...'
+                                      : syncStatus === 'loading'
+                                        ? 'Loading from server...'
+                                        : '● Local only (server offline)'}
+                            </span>
                         </div>
 
                         {/* Song List with Version Selector */}

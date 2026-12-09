@@ -23,5 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-# Secrets
+# Secrets & runtime data
 .env
+data/

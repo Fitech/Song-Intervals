@@ -8,6 +8,9 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=3001
+      - PATTERNS_FILE=/app/data/patterns.json
+    volumes:
+      - ./data:/app/data
     ports:
       # Bound to loopback on the Ubuntu host so Tailscale Serve handles HTTPS cleanly
       - "127.0.0.1:3001:3001"

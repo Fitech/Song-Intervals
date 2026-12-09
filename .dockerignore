@@ -7,3 +7,4 @@ dist
 *.code-workspace
 build_log.txt
 docs
+data

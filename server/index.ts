@@ -19,12 +19,47 @@ const REDIRECT_URI =
     process.env.SPOTIFY_REDIRECT_URI ||
     (PUBLIC_ORIGIN ? `${PUBLIC_ORIGIN}/auth/callback` : `http://127.0.0.1:${PORT}/auth/callback`);
 const FRONTEND_URI = process.env.FRONTEND_URI || PUBLIC_ORIGIN || 'http://127.0.0.1:3005';
+const PATTERNS_FILE = process.env.PATTERNS_FILE || path.resolve(process.cwd(), '..', 'data', 'patterns.json');
 
 app.use(cors({ origin: FRONTEND_URI, credentials: true }));
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 app.get('/health', (_req, res) => {
     res.json({ ok: true });
+});
+
+// Server-side pattern library persistence
+app.get('/api/patterns', (_req, res) => {
+    try {
+        if (!fs.existsSync(PATTERNS_FILE)) {
+            return res.json({ library: null });
+        }
+        const raw = fs.readFileSync(PATTERNS_FILE, 'utf-8');
+        const library = JSON.parse(raw);
+        return res.json({ library });
+    } catch (err) {
+        console.error('Failed to read patterns file:', err);
+        return res.status(500).json({ error: 'failed_to_read_patterns' });
+    }
+});
+
+app.put('/api/patterns', (req, res) => {
+    const library = req.body;
+    if (!library || typeof library !== 'object' || !library.songs || typeof library.songs !== 'object') {
+        return res.status(400).json({ error: 'invalid_pattern_library' });
+    }
+
+    try {
+        const dir = path.dirname(PATTERNS_FILE);
+        fs.mkdirSync(dir, { recursive: true });
+        const tmpFile = `${PATTERNS_FILE}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(library, null, 2), 'utf-8');
+        fs.renameSync(tmpFile, PATTERNS_FILE);
+        return res.json({ ok: true, songCount: Object.keys(library.songs).length });
+    } catch (err) {
+        console.error('Failed to save patterns file:', err);
+        return res.status(500).json({ error: 'failed_to_save_patterns' });
+    }
 });
 
 // Generate random state for CSRF protection
