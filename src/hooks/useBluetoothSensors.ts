@@ -6,20 +6,40 @@ const COAST_TIMEOUT_MS = 2500;
 const MAX_VALID_RPM = 230;
 const INITIAL_GATT_ATTEMPTS = 4;
 const RECONNECT_GATT_ATTEMPTS = 3;
+const GATT_OP_TIMEOUT_MS = 8000;
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(Object.assign(new Error(`${label} timed out after ${ms}ms`), { name: 'TimeoutError' }));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function isRetryableGattError(err: any, device: any): boolean {
   if (!device?.gatt?.connected) return true;
-  if (err?.name === 'NetworkError') return true;
+  if (err?.name === 'NetworkError' || err?.name === 'TimeoutError') return true;
   const msg = String(err?.message || '').toLowerCase();
   return (
     msg.includes('gatt') ||
     msg.includes('disconnected') ||
     msg.includes('not connected') ||
-    msg.includes('operation failed')
+    msg.includes('operation failed') ||
+    msg.includes('timed out')
   );
 }
 
@@ -59,9 +79,23 @@ async function connectAndSubscribeGatt({
     let attachedCharacteristic: any = null;
 
     try {
-      const server = await device.gatt.connect();
-      // Give Windows BLE stack a brief moment to settle service discovery after connect
-      await sleep(150);
+      // Force a clean disconnect if a previous retry left a half-open BlueZ/Windows handle
+      if (attempt > 1 && device?.gatt?.connected) {
+        try {
+          device.gatt.disconnect();
+          await sleep(200);
+        } catch {
+          // ignore disconnect errors
+        }
+      }
+
+      const server = await withTimeout<any>(
+        device.gatt.connect(),
+        GATT_OP_TIMEOUT_MS,
+        'GATT connect'
+      );
+      // Give BLE stack (Windows / Linux BlueZ) a brief moment to settle service discovery
+      await sleep(180);
 
       if (isCancelled()) {
         throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
@@ -71,13 +105,25 @@ async function connectAndSubscribeGatt({
         throw new Error('GATT Server is disconnected.');
       }
 
-      const service = await server.getPrimaryService(serviceUuid);
-      const characteristic = await service.getCharacteristic(characteristicUuid);
+      const service = await withTimeout<any>(
+        server.getPrimaryService(serviceUuid),
+        GATT_OP_TIMEOUT_MS,
+        'GATT service discovery'
+      );
+      const characteristic = await withTimeout<any>(
+        service.getCharacteristic(characteristicUuid),
+        GATT_OP_TIMEOUT_MS,
+        'GATT characteristic lookup'
+      );
 
       characteristic.addEventListener('characteristicvaluechanged', onValue);
       attachedCharacteristic = characteristic;
 
-      await characteristic.startNotifications();
+      await withTimeout<any>(
+        characteristic.startNotifications(),
+        GATT_OP_TIMEOUT_MS,
+        'GATT startNotifications'
+      );
       return { characteristic };
     } catch (err: any) {
       if (attachedCharacteristic) {
@@ -324,6 +370,59 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
       }
     }
   }, []);
+
+  const disconnectCadence = useCallback(() => {
+    cadenceSessionRef.current++;
+    teardownCadenceConnection(true);
+    prevCscSampleRef.current = null;
+    smoothedRpmRef.current = 0;
+    setRpm(0);
+    setCadenceStatus('disconnected');
+    setSensorError(null);
+  }, [teardownCadenceConnection]);
+
+  const disconnectHeartRate = useCallback(() => {
+    hrSessionRef.current++;
+    teardownHrConnection(true);
+    setHr(0);
+    setHrStatus('disconnected');
+    setSensorError(null);
+  }, [teardownHrConnection]);
+
+  const resetAllSensors = useCallback(async () => {
+    cadenceSessionRef.current++;
+    hrSessionRef.current++;
+    teardownCadenceConnection(true);
+    teardownHrConnection(true);
+    cadenceDeviceRef.current = null;
+    hrDeviceRef.current = null;
+    prevCscSampleRef.current = null;
+    smoothedRpmRef.current = 0;
+    setRpm(0);
+    setHr(0);
+    setCadenceStatus('disconnected');
+    setHrStatus('disconnected');
+    setIsDemoMode(false);
+    setSensorError(null);
+
+    // Also disconnect any cached/stale Web Bluetooth devices Chrome is still holding
+    if (isBluetoothSupported && typeof nav.bluetooth.getDevices === 'function') {
+      try {
+        const knownDevices = await nav.bluetooth.getDevices();
+        for (const dev of knownDevices) {
+          if (dev?.gatt?.connected) {
+            try {
+              dev.gatt.disconnect();
+            } catch {
+              // ignore individual disconnect errors
+            }
+          }
+        }
+      } catch {
+        // ignore getDevices errors
+      }
+    }
+  }, [isBluetoothSupported, nav, teardownCadenceConnection, teardownHrConnection]);
 
   const connectCadence = useCallback(async () => {
     if (!isBluetoothSupported) {
@@ -573,13 +672,22 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     }
   }, [isBluetoothSupported, nav, teardownHrConnection]);
 
-  // Clean up BLE listeners and connections on unmount
+  // Clean up BLE listeners and connections on unmount or page navigation/reload
   useEffect(() => {
-    return () => {
+    const handlePageExit = () => {
       cadenceSessionRef.current++;
       hrSessionRef.current++;
       teardownCadenceConnection(true);
       teardownHrConnection(true);
+    };
+
+    window.addEventListener('pagehide', handlePageExit);
+    window.addEventListener('beforeunload', handlePageExit);
+
+    return () => {
+      window.removeEventListener('pagehide', handlePageExit);
+      window.removeEventListener('beforeunload', handlePageExit);
+      handlePageExit();
     };
   }, [teardownCadenceConnection, teardownHrConnection]);
 
@@ -657,7 +765,10 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     demoPreset,
     setDemoPreset,
     connectCadence,
+    disconnectCadence,
     connectHeartRate,
+    disconnectHeartRate,
+    resetAllSensors,
     toggleDemoMode,
   };
 }

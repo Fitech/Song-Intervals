@@ -32,11 +32,15 @@ interface TelemetryHudProps {
   demoPreset: DemoPreset;
   setDemoPreset: (preset: DemoPreset) => void;
   connectCadence: () => void;
+  disconnectCadence: () => void;
   connectHeartRate: () => void;
+  disconnectHeartRate: () => void;
+  onResetConnections: () => void;
   toggleDemoMode: () => void;
 
   audioStatus: AudioMode;
   audioError: string | null;
+  audioInputLabel: string | null;
   audioMetrics: AudioMetrics;
   connectTabAudio: () => void;
   connectSystemAudio: () => void;
@@ -62,10 +66,14 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
   demoPreset,
   setDemoPreset,
   connectCadence,
+  disconnectCadence,
   connectHeartRate,
+  disconnectHeartRate,
+  onResetConnections,
   toggleDemoMode,
   audioStatus,
   audioError,
+  audioInputLabel,
   audioMetrics,
   connectTabAudio,
   connectSystemAudio,
@@ -181,28 +189,52 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
       {/* Top-Left Compact Sensor & Audio Pill Bar */}
       <div className="telemetry-top-pills">
         <button
-          onClick={connectCadence}
-          className={`th-pill ${cadenceStatus === 'connected' ? 'th-pill--connected' : ''}`}
-          title="Connect Wahoo Cadence Sensor (BLE 0x1816)"
+          onClick={cadenceStatus === 'disconnected' ? connectCadence : disconnectCadence}
+          className={`th-pill ${
+            cadenceStatus === 'connected'
+              ? 'th-pill--connected'
+              : cadenceStatus === 'connecting'
+                ? 'th-pill--connecting'
+                : ''
+          }`}
+          title={
+            cadenceStatus === 'connected'
+              ? 'Cadence connected — click to disconnect'
+              : cadenceStatus === 'connecting'
+                ? 'Pairing cadence — click to cancel'
+                : 'Connect Wahoo Cadence Sensor (BLE 0x1816)'
+          }
         >
           <span className="th-dot" />
           {cadenceStatus === 'connected'
-            ? 'Cadence'
+            ? 'Cadence ×'
             : cadenceStatus === 'connecting'
-              ? 'Pairing...'
+              ? 'Pairing... ×'
               : '+ Cadence'}
         </button>
 
         <button
-          onClick={connectHeartRate}
-          className={`th-pill ${hrStatus === 'connected' ? 'th-pill--connected' : ''}`}
-          title="Connect Garmin FR165 Broadcast HR or BLE Strap (0x180D)"
+          onClick={hrStatus === 'disconnected' ? connectHeartRate : disconnectHeartRate}
+          className={`th-pill ${
+            hrStatus === 'connected'
+              ? 'th-pill--connected'
+              : hrStatus === 'connecting'
+                ? 'th-pill--connecting'
+                : ''
+          }`}
+          title={
+            hrStatus === 'connected'
+              ? 'Heart rate connected — click to disconnect'
+              : hrStatus === 'connecting'
+                ? 'Pairing heart rate — click to cancel'
+                : 'Connect Garmin FR165 Broadcast HR or BLE Strap (0x180D)'
+          }
         >
           <span className="th-dot" />
           {hrStatus === 'connected'
-            ? 'HR Connected'
+            ? 'HR Connected ×'
             : hrStatus === 'connecting'
-              ? 'Pairing...'
+              ? 'Pairing... ×'
               : '+ Heart Rate'}
         </button>
 
@@ -231,19 +263,27 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         <span className="th-divider" />
 
         <button
-          onClick={audioStatus === 'tab' ? disconnectAudio : connectTabAudio}
-          className={`th-pill ${audioStatus === 'tab' ? 'th-pill--connected' : ''}`}
-          title="Capture browser tab audio for 3D scene bass reactivity"
+          onClick={audioStatus === 'mic' ? disconnectAudio : connectSystemAudio}
+          className={`th-pill ${audioStatus === 'mic' ? 'th-pill--connected' : ''}`}
+          title={
+            audioStatus === 'mic'
+              ? `Capturing: ${audioInputLabel || 'System Audio'} — click to stop`
+              : 'Capture System Audio Loopback (TV) or line/mic input directly without tab sharing'
+          }
         >
-          {audioStatus === 'tab' ? '🔊 Tab Audio' : '+ Tab Audio'}
+          {audioStatus === 'mic' ? '🔊 System Audio ×' : '+ System Audio'}
         </button>
 
         <button
-          onClick={audioStatus === 'mic' ? disconnectAudio : connectSystemAudio}
-          className={`th-pill ${audioStatus === 'mic' ? 'th-pill--connected' : ''}`}
-          title="Capture system audio cable or microphone"
+          onClick={audioStatus === 'tab' ? disconnectAudio : connectTabAudio}
+          className={`th-pill ${audioStatus === 'tab' ? 'th-pill--connected' : ''}`}
+          title={
+            audioStatus === 'tab'
+              ? `Capturing tab: ${audioInputLabel || 'Browser Tab'} — click to stop`
+              : 'Capture current or another browser tab audio'
+          }
         >
-          {audioStatus === 'mic' ? '🎙️ Line/Mic' : '+ Audio Input'}
+          {audioStatus === 'tab' ? '🔊 Tab Audio ×' : '+ Tab Audio'}
         </button>
 
         <button
@@ -255,6 +295,14 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         </button>
 
         <span className="th-divider" />
+
+        <button
+          onClick={onResetConnections}
+          className="th-pill th-pill--reset"
+          title="Disconnect and reset all Bluetooth sensors (including stale connections) & audio capture"
+        >
+          ↺ Reset
+        </button>
 
         <button
           onClick={() => setIsGamepadModalOpen(true)}

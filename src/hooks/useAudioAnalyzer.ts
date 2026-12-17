@@ -192,6 +192,7 @@ function createInitialMetrics(): AudioMetrics {
 export function useAudioAnalyzer() {
   const [audioStatus, setAudioStatus] = useState<AudioMode>('disconnected');
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioInputLabel, setAudioInputLabel] = useState<string | null>(null);
   const [audioMetrics, setAudioMetrics] = useState<AudioMetrics>(createInitialMetrics);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -251,6 +252,9 @@ export function useAudioAnalyzer() {
     resetSegmenterState();
     audioStatusRef.current = 'disconnected';
     setAudioStatus('disconnected');
+    setAudioInputLabel(null);
+    setAudioError(null);
+    setAudioMetrics(createInitialMetrics());
   }, [resetSegmenterState]);
 
   const attachStream = useCallback(
@@ -267,6 +271,9 @@ export function useAudioAnalyzer() {
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx: AudioContext = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
       const analyser = ctx.createAnalyser();
       analyser.fftSize = FFT_SIZE;
       analyser.smoothingTimeConstant = 0.62;
@@ -287,6 +294,7 @@ export function useAudioAnalyzer() {
       resetSegmenterState();
 
       audioStatusRef.current = modeLabel;
+      setAudioInputLabel(audioTracks[0].label || null);
       setAudioStatus(modeLabel);
       setAudioError(null);
     },
@@ -306,8 +314,12 @@ export function useAudioAnalyzer() {
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
+          suppressLocalAudioPlayback: false,
         } as MediaTrackConstraints,
-      });
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+        systemAudio: 'include',
+      } as DisplayMediaStreamOptions);
       await attachStream(stream, 'tab');
     } catch (err: unknown) {
       const e = err as { name?: string; message?: string };
@@ -322,21 +334,57 @@ export function useAudioAnalyzer() {
       setAudioError('Audio input capture is not supported in this browser.');
       return;
     }
+
+    const loopbackPattern = /loopback|monitor|stereo mix|vb-cable|cable output/i;
+    const baseAudioConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    };
+
     try {
       setAudioError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
+
+      // Prefer a virtual system loopback / monitor source when available (e.g. PipeWire loopback on Ubuntu)
+      let preferredDeviceId: string | undefined;
+      if (navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const loopback = devices.find(
+          (d) => d.kind === 'audioinput' && loopbackPattern.test(d.label)
+        );
+        if (loopback) {
+          preferredDeviceId = loopback.deviceId;
+        }
+      }
+
+      let stream = await navigator.mediaDevices.getUserMedia({
+        audio: preferredDeviceId
+          ? { ...baseAudioConstraints, deviceId: { exact: preferredDeviceId } }
+          : baseAudioConstraints,
         video: false,
       });
+
+      // If permissions were just granted for the first time, re-check for a loopback monitor device
+      const currentLabel = stream.getAudioTracks()[0]?.label || '';
+      if (!preferredDeviceId && !loopbackPattern.test(currentLabel) && navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const loopback = devices.find(
+          (d) => d.kind === 'audioinput' && loopbackPattern.test(d.label)
+        );
+        if (loopback) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { ...baseAudioConstraints, deviceId: { exact: loopback.deviceId } },
+            video: false,
+          });
+        }
+      }
+
       await attachStream(stream, 'mic');
     } catch (err: unknown) {
       const e = err as { name?: string; message?: string };
       if (e?.name !== 'NotAllowedError') {
-        setAudioError(e?.message || 'Audio input capture failed');
+        setAudioError(e?.message || 'System audio capture failed');
       }
     }
   }, [attachStream]);
@@ -833,6 +881,7 @@ export function useAudioAnalyzer() {
   return {
     audioStatus,
     audioError,
+    audioInputLabel,
     audioMetrics,
     connectTabAudio,
     connectSystemAudio,

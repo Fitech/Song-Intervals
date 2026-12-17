@@ -45,7 +45,10 @@ function AppContent() {
     demoPreset,
     setDemoPreset,
     connectCadence,
+    disconnectCadence,
     connectHeartRate,
+    disconnectHeartRate,
+    resetAllSensors,
     toggleDemoMode,
   } = useBluetoothSensors(167, 0.28);
 
@@ -53,6 +56,7 @@ function AppContent() {
   const {
     audioStatus,
     audioError,
+    audioInputLabel,
     audioMetrics,
     connectTabAudio,
     connectSystemAudio,
@@ -342,6 +346,40 @@ function AppContent() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [togglePatternRecording, applyManualIntensity, triggerBannerMessage]);
 
+  // Guard against accidental mouse Back/Forward thumb buttons & history Back navigation
+  useEffect(() => {
+    const blockSideMouseNav = (event: MouseEvent) => {
+      if (event.button === 3 || event.button === 4) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
+    window.history.pushState({ workoutGuard: true }, '');
+    const handlePopState = () => {
+      window.history.pushState({ workoutGuard: true }, '');
+      showStatusBanner('BACK BLOCKED');
+    };
+
+    window.addEventListener('mousedown', blockSideMouseNav, true);
+    window.addEventListener('mouseup', blockSideMouseNav, true);
+    window.addEventListener('auxclick', blockSideMouseNav, true);
+    window.addEventListener('popstate', handlePopState);
+
+    return () => {
+      window.removeEventListener('mousedown', blockSideMouseNav, true);
+      window.removeEventListener('mouseup', blockSideMouseNav, true);
+      window.removeEventListener('auxclick', blockSideMouseNav, true);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [showStatusBanner]);
+
+  const handleResetConnections = useCallback(async () => {
+    await resetAllSensors();
+    disconnectAudio();
+    showStatusBanner('↺ SENSORS & AUDIO RESET');
+  }, [resetAllSensors, disconnectAudio, showStatusBanner]);
+
   return (
     <div className="dashboard-container relative overflow-hidden bg-gray-900 w-full h-screen">
       <RoadScene
@@ -367,10 +405,14 @@ function AppContent() {
         demoPreset={demoPreset}
         setDemoPreset={setDemoPreset}
         connectCadence={connectCadence}
+        disconnectCadence={disconnectCadence}
         connectHeartRate={connectHeartRate}
+        disconnectHeartRate={disconnectHeartRate}
+        onResetConnections={handleResetConnections}
         toggleDemoMode={toggleDemoMode}
         audioStatus={audioStatus}
         audioError={audioError}
+        audioInputLabel={audioInputLabel}
         audioMetrics={audioMetrics}
         connectTabAudio={connectTabAudio}
         connectSystemAudio={connectSystemAudio}
