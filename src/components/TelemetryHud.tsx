@@ -22,10 +22,13 @@ import SpotifyPlayer from './SpotifyPlayer';
 
 interface TelemetryHudProps {
   cadenceStatus: SensorStatus;
+  speedStatus: SensorStatus;
   hrStatus: SensorStatus;
   sensorError: string | null;
   rpm: number;
   speed: number;
+  isSpeedFromSensor: boolean;
+  distanceMiles: number;
   hr: number;
   hrZone: HrZoneInfo;
   isDemoMode: boolean;
@@ -33,6 +36,8 @@ interface TelemetryHudProps {
   setDemoPreset: (preset: DemoPreset) => void;
   connectCadence: () => void;
   disconnectCadence: () => void;
+  connectSpeed: () => void;
+  disconnectSpeed: () => void;
   connectHeartRate: () => void;
   disconnectHeartRate: () => void;
   onResetConnections: () => void;
@@ -56,10 +61,13 @@ interface TelemetryHudProps {
 
 export const TelemetryHud: React.FC<TelemetryHudProps> = ({
   cadenceStatus,
+  speedStatus,
   hrStatus,
   sensorError,
   rpm,
   speed,
+  isSpeedFromSensor,
+  distanceMiles,
   hr,
   hrZone,
   isDemoMode,
@@ -67,6 +75,8 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
   setDemoPreset,
   connectCadence,
   disconnectCadence,
+  connectSpeed,
+  disconnectSpeed,
   connectHeartRate,
   disconnectHeartRate,
   onResetConnections,
@@ -211,6 +221,31 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             : cadenceStatus === 'connecting'
               ? 'Pairing... ×'
               : '+ Cadence'}
+        </button>
+
+        <button
+          onClick={speedStatus === 'disconnected' ? connectSpeed : disconnectSpeed}
+          className={`th-pill ${
+            speedStatus === 'connected'
+              ? 'th-pill--connected'
+              : speedStatus === 'connecting'
+                ? 'th-pill--connecting'
+                : ''
+          }`}
+          title={
+            speedStatus === 'connected'
+              ? 'Speed sensor connected — click to disconnect'
+              : speedStatus === 'connecting'
+                ? 'Pairing speed sensor — click to cancel'
+                : 'Connect BLE Wheel Speed Sensor (0x1816)'
+          }
+        >
+          <span className="th-dot" />
+          {speedStatus === 'connected'
+            ? 'Speed ×'
+            : speedStatus === 'connecting'
+              ? 'Pairing... ×'
+              : '+ Speed'}
         </button>
 
         <button
@@ -407,12 +442,38 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         <div className="telemetry-error-toast">{sensorError || audioError}</div>
       )}
 
-      {/* Bottom-Left Numerical Readouts: Cadence/Speed + Heart Rate */}
+      {/* Bottom-Left Numerical Readouts: Speed + Cadence + Heart Rate */}
       <div className="telemetry-corner telemetry-corner--left">
         <div className="th-card">
           <div className="th-card-header">
+            <span>SPEED</span>
+            <span className="th-muted">
+              {isSpeedFromSensor
+                ? `${distanceMiles.toFixed(2)} MI`
+                : 'EST'}
+            </span>
+          </div>
+          <div className="th-card-value-row">
+            <span className="th-card-number">{speed.toFixed(1)}</span>
+            <span className="th-card-unit">MPH</span>
+          </div>
+          <div className="th-mini-bar">
+            <div
+              className="th-mini-bar-fill"
+              style={{
+                width: `${Math.min(100, Math.round((speed / 35) * 100))}%`,
+                background: isSpeedFromSensor ? '#10b981' : '#38bdf8',
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="th-card">
+          <div className="th-card-header">
             <span>CADENCE</span>
-            <span className="th-muted">{speed.toFixed(1)} MPH</span>
+            <span className="th-muted">
+              {cadenceStatus === 'connected' ? 'LIVE' : 'IDLE'}
+            </span>
           </div>
           <div className="th-card-value-row">
             <span className="th-card-number">{rpm}</span>

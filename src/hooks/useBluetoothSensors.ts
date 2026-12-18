@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
 const UINT16_MAX = 65536;
+const UINT32_MAX = 4294967296;
 const TICKS_PER_SECOND = 1024;
 const COAST_TIMEOUT_MS = 2500;
 const MAX_VALID_RPM = 230;
+const MAX_VALID_MPH = 65;
+const DEFAULT_WHEEL_CIRCUMFERENCE_M = 2.105; // 700x25c wheel circumference in meters
 const INITIAL_GATT_ATTEMPTS = 4;
 const RECONNECT_GATT_ATTEMPTS = 3;
-const GATT_OP_TIMEOUT_MS = 8000;
+const GATT_OP_TIMEOUT_MS = 12000;
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -247,6 +250,39 @@ export function calculateCadenceRpm(prev: CscSample, curr: CscSample): number | 
   return rawRpm;
 }
 
+export function calculateWheelSpeedMph(
+  prev: CscSample,
+  curr: CscSample,
+  wheelCircumferenceM = DEFAULT_WHEEL_CIRCUMFERENCE_M
+): { mph: number; deltaMiles: number } | null {
+  if (
+    curr.wheelRevolutions === null ||
+    curr.lastWheelEventTime === null ||
+    prev.wheelRevolutions === null ||
+    prev.lastWheelEventTime === null
+  ) {
+    return null;
+  }
+
+  const deltaRevs = (curr.wheelRevolutions - prev.wheelRevolutions + UINT32_MAX) % UINT32_MAX;
+  const deltaTicks = (curr.lastWheelEventTime - prev.lastWheelEventTime + UINT16_MAX) % UINT16_MAX;
+
+  if (deltaRevs === 0 || deltaTicks === 0) return null;
+
+  const deltaSeconds = deltaTicks / TICKS_PER_SECOND;
+  const distanceMeters = deltaRevs * wheelCircumferenceM;
+  const mph = (distanceMeters / deltaSeconds) * 2.23693629;
+
+  if (!Number.isFinite(mph) || mph < 0 || mph > MAX_VALID_MPH) {
+    return null;
+  }
+
+  return {
+    mph,
+    deltaMiles: distanceMeters / 1609.344,
+  };
+}
+
 export function parseHeartRateMeasurement(dataView: DataView): number | null {
   if (!dataView || dataView.byteLength < 2) return null;
   const flags = dataView.getUint8(0);
@@ -322,23 +358,32 @@ export type DemoPreset = 'intervalWave' | 'cruise' | 'tempo' | 'dropSprint';
 
 export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
   const [cadenceStatus, setCadenceStatus] = useState<SensorStatus>('disconnected');
+  const [speedStatus, setSpeedStatus] = useState<SensorStatus>('disconnected');
   const [hrStatus, setHrStatus] = useState<SensorStatus>('disconnected');
   const [sensorError, setSensorError] = useState<string | null>(null);
 
   const [rpm, setRpm] = useState(0);
+  const [sensorSpeedMph, setSensorSpeedMph] = useState(0);
+  const [distanceMiles, setDistanceMiles] = useState(0);
   const [hr, setHr] = useState(0);
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [demoPreset, setDemoPreset] = useState<DemoPreset>('intervalWave');
 
   const cadenceDeviceRef = useRef<any>(null);
+  const speedDeviceRef = useRef<any>(null);
   const hrDeviceRef = useRef<any>(null);
   const cadenceCleanupRef = useRef<(() => void) | null>(null);
+  const speedCleanupRef = useRef<(() => void) | null>(null);
   const hrCleanupRef = useRef<(() => void) | null>(null);
   const cadenceSessionRef = useRef(0);
+  const speedSessionRef = useRef(0);
   const hrSessionRef = useRef(0);
   const prevCscSampleRef = useRef<CscSample | null>(null);
+  const prevSpeedSampleRef = useRef<CscSample | null>(null);
   const lastCrankMovementTimeRef = useRef(0);
+  const lastWheelMovementTimeRef = useRef(0);
   const smoothedRpmRef = useRef(0);
+  const smoothedSpeedRef = useRef(0);
 
   const nav = navigator as any;
   const isBluetoothSupported = typeof navigator !== 'undefined' && Boolean(nav.bluetooth);
@@ -351,6 +396,20 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     if (disconnectDevice && cadenceDeviceRef.current?.gatt?.connected) {
       try {
         cadenceDeviceRef.current.gatt.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    }
+  }, []);
+
+  const teardownSpeedConnection = useCallback((disconnectDevice = false) => {
+    if (speedCleanupRef.current) {
+      speedCleanupRef.current();
+      speedCleanupRef.current = null;
+    }
+    if (disconnectDevice && speedDeviceRef.current?.gatt?.connected) {
+      try {
+        speedDeviceRef.current.gatt.disconnect();
       } catch {
         // ignore disconnect errors
       }
@@ -381,6 +440,16 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     setSensorError(null);
   }, [teardownCadenceConnection]);
 
+  const disconnectSpeed = useCallback(() => {
+    speedSessionRef.current++;
+    teardownSpeedConnection(true);
+    prevSpeedSampleRef.current = null;
+    smoothedSpeedRef.current = 0;
+    setSensorSpeedMph(0);
+    setSpeedStatus('disconnected');
+    setSensorError(null);
+  }, [teardownSpeedConnection]);
+
   const disconnectHeartRate = useCallback(() => {
     hrSessionRef.current++;
     teardownHrConnection(true);
@@ -391,16 +460,24 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
 
   const resetAllSensors = useCallback(async () => {
     cadenceSessionRef.current++;
+    speedSessionRef.current++;
     hrSessionRef.current++;
     teardownCadenceConnection(true);
+    teardownSpeedConnection(true);
     teardownHrConnection(true);
     cadenceDeviceRef.current = null;
+    speedDeviceRef.current = null;
     hrDeviceRef.current = null;
     prevCscSampleRef.current = null;
+    prevSpeedSampleRef.current = null;
     smoothedRpmRef.current = 0;
+    smoothedSpeedRef.current = 0;
     setRpm(0);
+    setSensorSpeedMph(0);
+    setDistanceMiles(0);
     setHr(0);
     setCadenceStatus('disconnected');
+    setSpeedStatus('disconnected');
     setHrStatus('disconnected');
     setIsDemoMode(false);
     setSensorError(null);
@@ -422,7 +499,13 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
         // ignore getDevices errors
       }
     }
-  }, [isBluetoothSupported, nav, teardownCadenceConnection, teardownHrConnection]);
+  }, [
+    isBluetoothSupported,
+    nav,
+    teardownCadenceConnection,
+    teardownSpeedConnection,
+    teardownHrConnection,
+  ]);
 
   const connectCadence = useCallback(async () => {
     if (!isBluetoothSupported) {
@@ -457,23 +540,43 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
       const handleCscValue = (event: any) => {
         if (isCancelled()) return;
         const parsed = parseCscMeasurement(event.target.value);
-        if (!parsed || !parsed.hasCrankData) return;
+        if (!parsed) return;
 
         const now = Date.now();
         const prev = prevCscSampleRef.current;
 
-        if (prev) {
-          const calculatedRpm = calculateCadenceRpm(prev, parsed);
-          if (calculatedRpm !== null) {
+        if (parsed.hasCrankData) {
+          if (prev) {
+            const calculatedRpm = calculateCadenceRpm(prev, parsed);
+            if (calculatedRpm !== null) {
+              lastCrankMovementTimeRef.current = now;
+              const prevSmooth = smoothedRpmRef.current;
+              const nextSmooth =
+                prevSmooth === 0 ? calculatedRpm : prevSmooth * 0.45 + calculatedRpm * 0.55;
+              smoothedRpmRef.current = nextSmooth;
+              setRpm(Math.round(nextSmooth));
+            }
+          } else {
             lastCrankMovementTimeRef.current = now;
-            const prevSmooth = smoothedRpmRef.current;
-            const nextSmooth =
-              prevSmooth === 0 ? calculatedRpm : prevSmooth * 0.45 + calculatedRpm * 0.55;
-            smoothedRpmRef.current = nextSmooth;
-            setRpm(Math.round(nextSmooth));
           }
-        } else {
-          lastCrankMovementTimeRef.current = now;
+        }
+
+        // If a speed or combo sensor is picked here, still populate live speed
+        if (parsed.hasWheelData && !speedDeviceRef.current) {
+          if (prev) {
+            const wheelCalc = calculateWheelSpeedMph(prev, parsed);
+            if (wheelCalc !== null) {
+              lastWheelMovementTimeRef.current = now;
+              const prevSmooth = smoothedSpeedRef.current;
+              const nextSmooth =
+                prevSmooth === 0 ? wheelCalc.mph : prevSmooth * 0.4 + wheelCalc.mph * 0.6;
+              smoothedSpeedRef.current = nextSmooth;
+              setSensorSpeedMph(Number(nextSmooth.toFixed(1)));
+              setDistanceMiles((d) => d + wheelCalc.deltaMiles);
+            }
+          } else {
+            lastWheelMovementTimeRef.current = now;
+          }
         }
 
         prevCscSampleRef.current = parsed;
@@ -550,6 +653,152 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
       }
     }
   }, [isBluetoothSupported, nav, teardownCadenceConnection]);
+
+  const connectSpeed = useCallback(async () => {
+    if (!isBluetoothSupported) {
+      setSensorError('Web Bluetooth requires Chrome or Edge on desktop.');
+      return;
+    }
+
+    let device: any;
+    try {
+      setSensorError(null);
+      device = await nav.bluetooth.requestDevice({
+        filters: [{ services: ['cycling_speed_and_cadence'] }],
+      });
+    } catch (err: any) {
+      if (err?.name !== 'NotFoundError') {
+        setSensorError(err?.message || 'Speed sensor connection failed');
+      }
+      return;
+    }
+
+    const sessionId = ++speedSessionRef.current;
+    const isCancelled = () => speedSessionRef.current !== sessionId;
+
+    try {
+      setSpeedStatus('connecting');
+
+      teardownSpeedConnection(speedDeviceRef.current && speedDeviceRef.current !== device);
+      speedDeviceRef.current = device;
+      prevSpeedSampleRef.current = null;
+
+      const handleSpeedValue = (event: any) => {
+        if (isCancelled()) return;
+        const parsed = parseCscMeasurement(event.target.value);
+        if (!parsed) return;
+
+        const now = Date.now();
+        const prev = prevSpeedSampleRef.current;
+
+        if (parsed.hasWheelData) {
+          if (prev) {
+            const wheelCalc = calculateWheelSpeedMph(prev, parsed);
+            if (wheelCalc !== null) {
+              lastWheelMovementTimeRef.current = now;
+              const prevSmooth = smoothedSpeedRef.current;
+              const nextSmooth =
+                prevSmooth === 0 ? wheelCalc.mph : prevSmooth * 0.4 + wheelCalc.mph * 0.6;
+              smoothedSpeedRef.current = nextSmooth;
+              setSensorSpeedMph(Number(nextSmooth.toFixed(1)));
+              setDistanceMiles((d) => d + wheelCalc.deltaMiles);
+            }
+          } else {
+            lastWheelMovementTimeRef.current = now;
+          }
+        }
+
+        // If a combo sensor also reports crank data, populate RPM too
+        if (parsed.hasCrankData && !cadenceDeviceRef.current) {
+          if (prev) {
+            const calculatedRpm = calculateCadenceRpm(prev, parsed);
+            if (calculatedRpm !== null) {
+              lastCrankMovementTimeRef.current = now;
+              const prevSmooth = smoothedRpmRef.current;
+              const nextSmooth =
+                prevSmooth === 0 ? calculatedRpm : prevSmooth * 0.45 + calculatedRpm * 0.55;
+              smoothedRpmRef.current = nextSmooth;
+              setRpm(Math.round(nextSmooth));
+            }
+          } else {
+            lastCrankMovementTimeRef.current = now;
+          }
+        }
+
+        prevSpeedSampleRef.current = parsed;
+      };
+
+      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+        const { characteristic } = await connectAndSubscribeGatt({
+          device,
+          serviceUuid: 'cycling_speed_and_cadence',
+          characteristicUuid: 'csc_measurement',
+          onValue: handleSpeedValue,
+          maxAttempts,
+          baseDelayMs,
+          isCancelled,
+        });
+
+        if (isCancelled()) {
+          characteristic.removeEventListener('characteristicvaluechanged', handleSpeedValue);
+          return;
+        }
+
+        const handleDisconnected = async () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleSpeedValue);
+          } catch {
+            // ignore cleanup errors
+          }
+
+          if (isCancelled()) return;
+
+          setSensorSpeedMph(0);
+          smoothedSpeedRef.current = 0;
+          prevSpeedSampleRef.current = null;
+          setSpeedStatus('connecting');
+
+          try {
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+          } catch {
+            if (!isCancelled()) {
+              setSpeedStatus('disconnected');
+            }
+          }
+        };
+
+        device.addEventListener('gattserverdisconnected', handleDisconnected);
+        speedCleanupRef.current = () => {
+          device.removeEventListener('gattserverdisconnected', handleDisconnected);
+          try {
+            characteristic.removeEventListener('characteristicvaluechanged', handleSpeedValue);
+          } catch {
+            // ignore cleanup errors
+          }
+        };
+
+        setIsDemoMode(false);
+        setSensorError(null);
+        setSpeedStatus('connected');
+      };
+
+      await subscribeAndMonitor(INITIAL_GATT_ATTEMPTS, 350);
+    } catch (err: any) {
+      if (isCancelled() || err?.name === 'AbortError') return;
+      setSpeedStatus('disconnected');
+      if (err?.name !== 'NotFoundError') {
+        const rawMsg = String(err?.message || 'Speed sensor connection failed');
+        if (rawMsg.toLowerCase().includes('gatt server is disconnected')) {
+          setSensorError(
+            'Speed sensor dropped connection while pairing. Spin the wheel to wake it and try again.'
+          );
+        } else {
+          setSensorError(rawMsg);
+        }
+      }
+    }
+  }, [isBluetoothSupported, nav, teardownSpeedConnection]);
 
   const connectHeartRate = useCallback(async () => {
     if (!isBluetoothSupported) {
@@ -676,8 +925,10 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
   useEffect(() => {
     const handlePageExit = () => {
       cadenceSessionRef.current++;
+      speedSessionRef.current++;
       hrSessionRef.current++;
       teardownCadenceConnection(true);
+      teardownSpeedConnection(true);
       teardownHrConnection(true);
     };
 
@@ -689,7 +940,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
       window.removeEventListener('beforeunload', handlePageExit);
       handlePageExit();
     };
-  }, [teardownCadenceConnection, teardownHrConnection]);
+  }, [teardownCadenceConnection, teardownSpeedConnection, teardownHrConnection]);
 
   // Coasting decay when pedals stop
   useEffect(() => {
@@ -706,6 +957,22 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
 
     return () => clearInterval(timer);
   }, [cadenceStatus, isDemoMode]);
+
+  // Coasting decay when wheel stops
+  useEffect(() => {
+    if (speedStatus !== 'connected' || isDemoMode) return undefined;
+
+    const timer = setInterval(() => {
+      const elapsed = Date.now() - lastWheelMovementTimeRef.current;
+      if (elapsed > COAST_TIMEOUT_MS && smoothedSpeedRef.current > 0) {
+        const decayed = smoothedSpeedRef.current < 0.8 ? 0 : smoothedSpeedRef.current * 0.65;
+        smoothedSpeedRef.current = decayed;
+        setSensorSpeedMph(Number(decayed.toFixed(1)));
+      }
+    }, 500);
+
+    return () => clearInterval(timer);
+  }, [speedStatus, isDemoMode]);
 
   // Demo mode simulation
   useEffect(() => {
@@ -750,15 +1017,22 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     });
   }, [cadenceStatus, hrStatus]);
 
-  const speed = useMemo(() => Number((rpm * speedFactor).toFixed(1)), [rpm, speedFactor]);
+  const isSpeedFromSensor = speedStatus === 'connected' || sensorSpeedMph > 0;
+  const speed = useMemo(
+    () => (isSpeedFromSensor ? sensorSpeedMph : Number((rpm * speedFactor).toFixed(1))),
+    [isSpeedFromSensor, sensorSpeedMph, rpm, speedFactor]
+  );
   const hrZone = useMemo(() => getHeartRateZone(hr, maxHr), [hr, maxHr]);
 
   return {
     cadenceStatus,
+    speedStatus,
     hrStatus,
     sensorError,
     rpm,
     speed,
+    isSpeedFromSensor,
+    distanceMiles,
     hr,
     hrZone,
     isDemoMode,
@@ -766,6 +1040,8 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     setDemoPreset,
     connectCadence,
     disconnectCadence,
+    connectSpeed,
+    disconnectSpeed,
     connectHeartRate,
     disconnectHeartRate,
     resetAllSensors,

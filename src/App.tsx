@@ -32,13 +32,16 @@ function AppContent() {
   } = useSpotify();
   const { isRecording, startRecording, stopRecording, saveAndStartNew, recordEvent } = usePattern();
 
-  // Live BLE Sensor Telemetry (Wahoo Cadence 0x1816 + Garmin/BLE HR 0x180D + Demo Mode)
+  // Live BLE Sensor Telemetry (Wahoo Cadence/Speed 0x1816 + Garmin/BLE HR 0x180D + Demo Mode)
   const {
     cadenceStatus,
+    speedStatus,
     hrStatus,
     sensorError,
     rpm,
     speed,
+    isSpeedFromSensor,
+    distanceMiles,
     hr,
     hrZone,
     isDemoMode,
@@ -46,6 +49,8 @@ function AppContent() {
     setDemoPreset,
     connectCadence,
     disconnectCadence,
+    connectSpeed,
+    disconnectSpeed,
     connectHeartRate,
     disconnectHeartRate,
     resetAllSensors,
@@ -98,7 +103,10 @@ function AppContent() {
 
   // Auto-calculate 1-10 intensity when audio, sensors, or demo mode are active
   const hasActiveSensors =
-    cadenceStatus === 'connected' || hrStatus === 'connected' || isDemoMode;
+    cadenceStatus === 'connected' ||
+    speedStatus === 'connected' ||
+    hrStatus === 'connected' ||
+    isDemoMode;
   const hasActiveAudio = audioStatus !== 'disconnected';
 
   // Reset song segmenter to Intro Warmup (Level 2) whenever a new Spotify track starts
@@ -120,7 +128,8 @@ function AppContent() {
       nextLevel = audioMetrics.musicIntensity;
     } else {
       // Fallback when riding with sensors only (no audio connected)
-      nextLevel = calculateAutoIntensity(rpm, hrZone.zone, 0);
+      const effectiveRpm = rpm > 0 ? rpm : speed > 0 ? Math.round(speed / 0.28) : 0;
+      nextLevel = calculateAutoIntensity(effectiveRpm, hrZone.zone, 0);
     }
 
     setIntensity(Math.max(1, Math.min(10, nextLevel)));
@@ -129,6 +138,7 @@ function AppContent() {
     hasActiveSensors,
     hasActiveAudio,
     rpm,
+    speed,
     hrZone.zone,
     audioMetrics.musicIntensity,
   ]);
@@ -395,10 +405,13 @@ function AppContent() {
       {intensity >= 3 && <WorkModeSpinners />}
       <TelemetryHud
         cadenceStatus={cadenceStatus}
+        speedStatus={speedStatus}
         hrStatus={hrStatus}
         sensorError={sensorError}
         rpm={rpm}
         speed={speed}
+        isSpeedFromSensor={isSpeedFromSensor}
+        distanceMiles={distanceMiles}
         hr={hr}
         hrZone={hrZone}
         isDemoMode={isDemoMode}
@@ -406,6 +419,8 @@ function AppContent() {
         setDemoPreset={setDemoPreset}
         connectCadence={connectCadence}
         disconnectCadence={disconnectCadence}
+        connectSpeed={connectSpeed}
+        disconnectSpeed={disconnectSpeed}
         connectHeartRate={connectHeartRate}
         disconnectHeartRate={disconnectHeartRate}
         onResetConnections={handleResetConnections}
