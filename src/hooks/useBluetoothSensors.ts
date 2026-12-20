@@ -8,8 +8,17 @@ const MAX_VALID_RPM = 230;
 const MAX_VALID_MPH = 65;
 const DEFAULT_WHEEL_CIRCUMFERENCE_M = 2.105; // 700x25c wheel circumference in meters
 const INITIAL_GATT_ATTEMPTS = 4;
-const RECONNECT_GATT_ATTEMPTS = 3;
+const RECONNECT_GATT_ATTEMPTS = 2;
 const GATT_OP_TIMEOUT_MS = 12000;
+const RECONNECT_OP_TIMEOUT_MS = 6500;
+
+// Serialize GATT connect/discovery operations so Linux BlueZ doesn't get concurrent Connect() calls
+let gattQueue: Promise<unknown> = Promise.resolve();
+function runSerializedGatt<T>(fn: () => Promise<T>): Promise<T> {
+  const next = gattQueue.then(fn, fn);
+  gattQueue = next.catch(() => {});
+  return next;
+}
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -53,6 +62,7 @@ interface GattSubscribeOptions {
   onValue: (event: any) => void;
   maxAttempts: number;
   baseDelayMs?: number;
+  timeoutMs?: number;
   isCancelled: () => boolean;
 }
 
@@ -63,6 +73,7 @@ async function connectAndSubscribeGatt({
   onValue,
   maxAttempts,
   baseDelayMs = 350,
+  timeoutMs = GATT_OP_TIMEOUT_MS,
   isCancelled,
 }: GattSubscribeOptions): Promise<{ characteristic: any }> {
   let lastError: any = null;
@@ -82,52 +93,65 @@ async function connectAndSubscribeGatt({
     let attachedCharacteristic: any = null;
 
     try {
-      // Force a clean disconnect if a previous retry left a half-open BlueZ/Windows handle
-      if (attempt > 1 && device?.gatt?.connected) {
-        try {
-          device.gatt.disconnect();
-          await sleep(200);
-        } catch {
-          // ignore disconnect errors
+      const result = await runSerializedGatt(async () => {
+        if (isCancelled()) {
+          throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
         }
-      }
 
-      const server = await withTimeout<any>(
-        device.gatt.connect(),
-        GATT_OP_TIMEOUT_MS,
-        'GATT connect'
-      );
-      // Give BLE stack (Windows / Linux BlueZ) a brief moment to settle service discovery
-      await sleep(180);
+        // Force a clean disconnect before retries to clear any stuck BlueZ/Windows state
+        if (attempt > 1) {
+          try {
+            device?.gatt?.disconnect();
+            await sleep(250);
+          } catch {
+            // ignore disconnect errors
+          }
+        }
 
-      if (isCancelled()) {
-        throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
-      }
+        const server = await withTimeout<any>(
+          device.gatt.connect(),
+          timeoutMs,
+          'GATT connect'
+        );
+        // Give BLE stack (Windows / Linux BlueZ) a brief moment to settle service discovery
+        await sleep(200);
 
-      if (!server.connected) {
-        throw new Error('GATT Server is disconnected.');
-      }
+        if (isCancelled()) {
+          try {
+            device?.gatt?.disconnect();
+          } catch {
+            // ignore
+          }
+          throw Object.assign(new Error('Connection cancelled'), { name: 'AbortError' });
+        }
 
-      const service = await withTimeout<any>(
-        server.getPrimaryService(serviceUuid),
-        GATT_OP_TIMEOUT_MS,
-        'GATT service discovery'
-      );
-      const characteristic = await withTimeout<any>(
-        service.getCharacteristic(characteristicUuid),
-        GATT_OP_TIMEOUT_MS,
-        'GATT characteristic lookup'
-      );
+        if (!server.connected) {
+          throw new Error('GATT Server is disconnected.');
+        }
 
-      characteristic.addEventListener('characteristicvaluechanged', onValue);
-      attachedCharacteristic = characteristic;
+        const service = await withTimeout<any>(
+          server.getPrimaryService(serviceUuid),
+          timeoutMs,
+          'GATT service discovery'
+        );
+        const characteristic = await withTimeout<any>(
+          service.getCharacteristic(characteristicUuid),
+          timeoutMs,
+          'GATT characteristic lookup'
+        );
 
-      await withTimeout<any>(
-        characteristic.startNotifications(),
-        GATT_OP_TIMEOUT_MS,
-        'GATT startNotifications'
-      );
-      return { characteristic };
+        characteristic.addEventListener('characteristicvaluechanged', onValue);
+        attachedCharacteristic = characteristic;
+
+        await withTimeout<any>(
+          characteristic.startNotifications(),
+          timeoutMs,
+          'GATT startNotifications'
+        );
+        return { characteristic };
+      });
+
+      return result;
     } catch (err: any) {
       if (attachedCharacteristic) {
         try {
@@ -137,20 +161,20 @@ async function connectAndSubscribeGatt({
         }
       }
 
+      // Unconditionally disconnect on failure/timeout so BlueZ aborts any pending D-Bus Connect()
+      try {
+        device?.gatt?.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+
       lastError = err;
       if (err?.name === 'AbortError' || isCancelled()) {
         throw err;
       }
 
       if (attempt < maxAttempts && isRetryableGattError(err, device)) {
-        // Force a fresh GATT handshake on next attempt if stuck half-open
-        try {
-          if (device?.gatt?.connected) {
-            device.gatt.disconnect();
-          }
-        } catch {
-          // ignore disconnect errors
-        }
+        await sleep(300);
         continue;
       }
 
@@ -582,7 +606,11 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
         prevCscSampleRef.current = parsed;
       };
 
-      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+      const subscribeAndMonitor = async (
+        maxAttempts: number,
+        baseDelayMs: number,
+        timeoutMs = GATT_OP_TIMEOUT_MS
+      ) => {
         const { characteristic } = await connectAndSubscribeGatt({
           device,
           serviceUuid: 'cycling_speed_and_cadence',
@@ -590,6 +618,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           onValue: handleCscValue,
           maxAttempts,
           baseDelayMs,
+          timeoutMs,
           isCancelled,
         });
 
@@ -614,7 +643,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           setCadenceStatus('connecting');
 
           try {
-            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600, RECONNECT_OP_TIMEOUT_MS);
           } catch {
             if (!isCancelled()) {
               setCadenceStatus('disconnected');
@@ -728,7 +757,11 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
         prevSpeedSampleRef.current = parsed;
       };
 
-      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+      const subscribeAndMonitor = async (
+        maxAttempts: number,
+        baseDelayMs: number,
+        timeoutMs = GATT_OP_TIMEOUT_MS
+      ) => {
         const { characteristic } = await connectAndSubscribeGatt({
           device,
           serviceUuid: 'cycling_speed_and_cadence',
@@ -736,6 +769,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           onValue: handleSpeedValue,
           maxAttempts,
           baseDelayMs,
+          timeoutMs,
           isCancelled,
         });
 
@@ -760,7 +794,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           setSpeedStatus('connecting');
 
           try {
-            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600, RECONNECT_OP_TIMEOUT_MS);
           } catch {
             if (!isCancelled()) {
               setSpeedStatus('disconnected');
@@ -849,7 +883,11 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
         }
       };
 
-      const subscribeAndMonitor = async (maxAttempts: number, baseDelayMs: number) => {
+      const subscribeAndMonitor = async (
+        maxAttempts: number,
+        baseDelayMs: number,
+        timeoutMs = GATT_OP_TIMEOUT_MS
+      ) => {
         const { characteristic } = await connectAndSubscribeGatt({
           device,
           serviceUuid: 'heart_rate',
@@ -857,6 +895,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           onValue: handleHrValue,
           maxAttempts,
           baseDelayMs,
+          timeoutMs,
           isCancelled,
         });
 
@@ -879,7 +918,7 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
           setHrStatus('connecting');
 
           try {
-            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600);
+            await subscribeAndMonitor(RECONNECT_GATT_ATTEMPTS, 600, RECONNECT_OP_TIMEOUT_MS);
           } catch {
             if (!isCancelled()) {
               setHrStatus('disconnected');
