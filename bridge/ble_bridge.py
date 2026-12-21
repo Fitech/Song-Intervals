@@ -245,7 +245,7 @@ class BleBridge:
         client = BleakClient(
             ble_device,
             disconnected_callback=lambda c: self._on_disconnected(address, c),
-            timeout=25.0,
+            timeout=30.0,
         )
 
         try:
@@ -340,12 +340,13 @@ class BleBridge:
                 if client.is_connected:
                     await client.disconnect()
             except Exception as disc_exc:
-                if isinstance(disc_exc, (BrokenPipeError, OSError)):
+                # Only exit on actual broken D-Bus pipe (NOT TimeoutError, which is an OSError subclass in Python 3.11+)
+                if isinstance(disc_exc, BrokenPipeError) or getattr(disc_exc, "errno", None) in (9, 32):
                     log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", disc_exc)
                     self.needs_dbus_restart = True
                     self.stopping = True
                     return
-            if isinstance(exc, (BrokenPipeError, OSError)):
+            if isinstance(exc, BrokenPipeError) or getattr(exc, "errno", None) in (9, 32):
                 log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", exc)
                 self.needs_dbus_restart = True
                 self.stopping = True
