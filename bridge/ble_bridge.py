@@ -118,8 +118,10 @@ class BleBridge:
         self.sensors: Dict[str, ConnectedSensor] = {}
         self.device_roles_cache: Dict[str, Set[str]] = {}
         self.cooldown_until: Dict[str, float] = {}
+        self.fail_counts: Dict[str, int] = {}
         self.last_reset_ts: int = 0
         self.stopping = False
+        self.needs_dbus_restart = False
 
         # Live telemetry values
         self.rpm: float = 0.0
@@ -238,17 +240,21 @@ class BleBridge:
                 return
 
         log.info("Connecting to %s (%s)...", name, address)
-        # Pass the BLEDevice object directly so bleak uses its BlueZ D-Bus path without rescanning
+        # Pass the BLEDevice object directly with generous timeout so BlueZ finishes
+        # GATT service discovery cleanly even over weak RF links (-75 to -85 dBm)
         client = BleakClient(
             ble_device,
             disconnected_callback=lambda c: self._on_disconnected(address, c),
-            timeout=15.0,
+            timeout=25.0,
         )
 
         try:
             await client.connect()
             if not client.is_connected:
-                self.cooldown_until[address] = time.monotonic() + 8.0
+                fails = self.fail_counts.get(address, 0) + 1
+                self.fail_counts[address] = fails
+                backoff = min(60.0, 15.0 * (2 ** (fails - 1)))
+                self.cooldown_until[address] = time.monotonic() + backoff
                 return
 
             services = client.services
@@ -324,6 +330,7 @@ class BleBridge:
                 return
 
             sensor.roles = assigned_roles
+            self.fail_counts.pop(address, None)
             log.info("Connected %s (%s) -> roles=%s", name, address, sorted(assigned_roles))
             self._dirty_event.set()
         except Exception as exc:
@@ -332,9 +339,21 @@ class BleBridge:
             try:
                 if client.is_connected:
                     await client.disconnect()
-            except Exception:
-                pass
-            self.cooldown_until[address] = time.monotonic() + 8.0
+            except Exception as disc_exc:
+                if isinstance(disc_exc, (BrokenPipeError, OSError)):
+                    log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", disc_exc)
+                    self.needs_dbus_restart = True
+                    self.stopping = True
+                    return
+            if isinstance(exc, (BrokenPipeError, OSError)):
+                log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", exc)
+                self.needs_dbus_restart = True
+                self.stopping = True
+                return
+            fails = self.fail_counts.get(address, 0) + 1
+            self.fail_counts[address] = fails
+            backoff = min(60.0, 15.0 * (2 ** (fails - 1)))
+            self.cooldown_until[address] = time.monotonic() + backoff
 
     def _is_candidate(self, address: str, name: str, adv_uuids: Set[str], missing: Set[str]) -> bool:
         if address in self.sensors:
@@ -376,6 +395,7 @@ class BleBridge:
         if reset_distance:
             self.distance_miles = 0.0
         self.cooldown_until.clear()
+        self.fail_counts.clear()
         self._dirty_event.set()
 
     def build_payload(self) -> dict:
@@ -490,9 +510,11 @@ class BleBridge:
                 if self.stopping or not self._missing_roles():
                     break
                 await self._try_connect_device(dev, addr, name, uuids)
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.5)
 
-            await asyncio.sleep(1.0)
+            # Pause longer between scans when at least one sensor is already streaming,
+            # so background scanning never starves or drops active sensors on the dongle
+            await asyncio.sleep(12.0 if self.sensors else 2.0)
 
     async def run(self) -> None:
         log.info("Starting Song-Intervals Linux BLE Bridge -> %s", SERVER_URL)
@@ -516,6 +538,8 @@ async def main() -> None:
         except NotImplementedError:
             pass
     await bridge.run()
+    if bridge.needs_dbus_restart:
+        os._exit(1)
 
 
 if __name__ == "__main__":
