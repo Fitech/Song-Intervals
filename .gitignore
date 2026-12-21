@@ -26,3 +26,5 @@ dist-ssr
 # Secrets & runtime data
 .env
 data/
+bridge/.venv/
+bridge/__pycache__/

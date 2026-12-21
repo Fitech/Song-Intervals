@@ -380,11 +380,40 @@ export function calculateAutoIntensity(
 export type SensorStatus = 'disconnected' | 'connecting' | 'connected';
 export type DemoPreset = 'intervalWave' | 'cruise' | 'tempo' | 'dropSprint';
 
+interface BridgeSnapshot {
+  bridgeOnline: boolean;
+  cadenceStatus: SensorStatus;
+  speedStatus: SensorStatus;
+  hrStatus: SensorStatus;
+  cadenceDevice: string | null;
+  speedDevice: string | null;
+  hrDevice: string | null;
+  rpm: number;
+  speedMph: number;
+  distanceMiles: number;
+  hr: number;
+}
+
+const EMPTY_BRIDGE_SNAPSHOT: BridgeSnapshot = {
+  bridgeOnline: false,
+  cadenceStatus: 'disconnected',
+  speedStatus: 'disconnected',
+  hrStatus: 'disconnected',
+  cadenceDevice: null,
+  speedDevice: null,
+  hrDevice: null,
+  rpm: 0,
+  speedMph: 0,
+  distanceMiles: 0,
+  hr: 0,
+};
+
 export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
   const [cadenceStatus, setCadenceStatus] = useState<SensorStatus>('disconnected');
   const [speedStatus, setSpeedStatus] = useState<SensorStatus>('disconnected');
   const [hrStatus, setHrStatus] = useState<SensorStatus>('disconnected');
   const [sensorError, setSensorError] = useState<string | null>(null);
+  const [bridge, setBridge] = useState<BridgeSnapshot>(EMPTY_BRIDGE_SNAPSHOT);
 
   const [rpm, setRpm] = useState(0);
   const [sensorSpeedMph, setSensorSpeedMph] = useState(0);
@@ -505,6 +534,9 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     setHrStatus('disconnected');
     setIsDemoMode(false);
     setSensorError(null);
+
+    // Also ask the optional local BLE bridge (if running on Ubuntu host) to disconnect & rescan
+    fetch('/api/sensors/bridge/reset', { method: 'POST' }).catch(() => {});
 
     // Also disconnect any cached/stale Web Bluetooth devices Chrome is still holding
     if (isBluetoothSupported && typeof nav.bluetooth.getDevices === 'function') {
@@ -981,6 +1013,30 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     };
   }, [teardownCadenceConnection, teardownSpeedConnection, teardownHrConnection]);
 
+  // Subscribe to optional local BLE bridge SSE feed (silent no-op when no local bridge runs)
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return undefined;
+
+    const es = new EventSource('/api/sensors/stream');
+    es.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as BridgeSnapshot;
+        if (data && typeof data.bridgeOnline === 'boolean') {
+          setBridge(data);
+        }
+      } catch {
+        // ignore malformed SSE payloads
+      }
+    };
+    es.onerror = () => {
+      setBridge((prev) => (prev.bridgeOnline ? EMPTY_BRIDGE_SNAPSHOT : prev));
+    };
+
+    return () => {
+      es.close();
+    };
+  }, []);
+
   // Coasting decay when pedals stop
   useEffect(() => {
     if (cadenceStatus !== 'connected' || isDemoMode) return undefined;
@@ -1056,23 +1112,59 @@ export function useBluetoothSensors(maxHr = 167, speedFactor = 0.28) {
     });
   }, [cadenceStatus, hrStatus]);
 
-  const isSpeedFromSensor = speedStatus === 'connected' || sensorSpeedMph > 0;
+  // Merge browser Web Bluetooth with optional local BLE bridge fallback
+  // (Browser Web Bluetooth and Demo Mode always take precedence over the bridge)
+  const useBridgeCadence =
+    !isDemoMode &&
+    cadenceStatus === 'disconnected' &&
+    bridge.bridgeOnline &&
+    bridge.cadenceStatus !== 'disconnected';
+  const useBridgeSpeed =
+    !isDemoMode &&
+    speedStatus === 'disconnected' &&
+    bridge.bridgeOnline &&
+    bridge.speedStatus !== 'disconnected';
+  const useBridgeHr =
+    !isDemoMode &&
+    hrStatus === 'disconnected' &&
+    bridge.bridgeOnline &&
+    bridge.hrStatus !== 'disconnected';
+
+  const effectiveCadenceStatus = useBridgeCadence ? bridge.cadenceStatus : cadenceStatus;
+  const effectiveSpeedStatus = useBridgeSpeed ? bridge.speedStatus : speedStatus;
+  const effectiveHrStatus = useBridgeHr ? bridge.hrStatus : hrStatus;
+
+  const effectiveRpm = useBridgeCadence ? Math.round(bridge.rpm) : rpm;
+  const effectiveSensorSpeedMph = useBridgeSpeed ? Number(bridge.speedMph.toFixed(1)) : sensorSpeedMph;
+  const effectiveDistanceMiles = useBridgeSpeed ? bridge.distanceMiles : distanceMiles;
+  const effectiveHr = useBridgeHr ? Math.round(bridge.hr) : hr;
+
+  const isSpeedFromSensor = effectiveSpeedStatus === 'connected' || effectiveSensorSpeedMph > 0;
   const speed = useMemo(
-    () => (isSpeedFromSensor ? sensorSpeedMph : Number((rpm * speedFactor).toFixed(1))),
-    [isSpeedFromSensor, sensorSpeedMph, rpm, speedFactor]
+    () =>
+      isSpeedFromSensor
+        ? effectiveSensorSpeedMph
+        : Number((effectiveRpm * speedFactor).toFixed(1)),
+    [isSpeedFromSensor, effectiveSensorSpeedMph, effectiveRpm, speedFactor]
   );
-  const hrZone = useMemo(() => getHeartRateZone(hr, maxHr), [hr, maxHr]);
+  const hrZone = useMemo(() => getHeartRateZone(effectiveHr, maxHr), [effectiveHr, maxHr]);
 
   return {
-    cadenceStatus,
-    speedStatus,
-    hrStatus,
+    cadenceStatus: effectiveCadenceStatus,
+    speedStatus: effectiveSpeedStatus,
+    hrStatus: effectiveHrStatus,
+    bridgeOnline: bridge.bridgeOnline,
+    bridgeDevices: {
+      cadence: bridge.cadenceDevice,
+      speed: bridge.speedDevice,
+      hr: bridge.hrDevice,
+    },
     sensorError,
-    rpm,
+    rpm: effectiveRpm,
     speed,
     isSpeedFromSensor,
-    distanceMiles,
-    hr,
+    distanceMiles: effectiveDistanceMiles,
+    hr: effectiveHr,
     hrZone,
     isDemoMode,
     demoPreset,

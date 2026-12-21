@@ -37,6 +37,8 @@ function AppContent() {
     cadenceStatus,
     speedStatus,
     hrStatus,
+    bridgeOnline,
+    bridgeDevices,
     sensorError,
     rpm,
     speed,
@@ -407,6 +409,8 @@ function AppContent() {
         cadenceStatus={cadenceStatus}
         speedStatus={speedStatus}
         hrStatus={hrStatus}
+        bridgeOnline={bridgeOnline}
+        bridgeDevices={bridgeDevices}
         sensorError={sensorError}
         rpm={rpm}
         speed={speed}

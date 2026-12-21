@@ -28,6 +28,147 @@ app.get('/health', (_req, res) => {
     res.json({ ok: true });
 });
 
+// Optional local BLE bridge telemetry relay (used on Linux hosts like blackbox;
+// stays inactive when no local bridge is running so browser Web Bluetooth works normally)
+type BridgeSensorStatus = 'disconnected' | 'connecting' | 'connected';
+
+interface BridgeTelemetry {
+    lastUpdateAt: number;
+    cadenceStatus: BridgeSensorStatus;
+    speedStatus: BridgeSensorStatus;
+    hrStatus: BridgeSensorStatus;
+    cadenceDevice: string | null;
+    speedDevice: string | null;
+    hrDevice: string | null;
+    rpm: number;
+    speedMph: number;
+    distanceMiles: number;
+    hr: number;
+}
+
+const BRIDGE_STALE_MS = 12000;
+let bridgeResetRequestedAt = 0;
+let bridgeTelemetry: BridgeTelemetry = {
+    lastUpdateAt: 0,
+    cadenceStatus: 'disconnected',
+    speedStatus: 'disconnected',
+    hrStatus: 'disconnected',
+    cadenceDevice: null,
+    speedDevice: null,
+    hrDevice: null,
+    rpm: 0,
+    speedMph: 0,
+    distanceMiles: 0,
+    hr: 0,
+};
+
+const sensorSseClients = new Set<express.Response>();
+
+function getBridgeSnapshot() {
+    const bridgeOnline =
+        bridgeTelemetry.lastUpdateAt > 0 &&
+        Date.now() - bridgeTelemetry.lastUpdateAt < BRIDGE_STALE_MS;
+    if (!bridgeOnline) {
+        return {
+            bridgeOnline: false,
+            cadenceStatus: 'disconnected' as BridgeSensorStatus,
+            speedStatus: 'disconnected' as BridgeSensorStatus,
+            hrStatus: 'disconnected' as BridgeSensorStatus,
+            cadenceDevice: null,
+            speedDevice: null,
+            hrDevice: null,
+            rpm: 0,
+            speedMph: 0,
+            distanceMiles: 0,
+            hr: 0,
+        };
+    }
+    return {
+        bridgeOnline: true,
+        ...bridgeTelemetry,
+    };
+}
+
+function broadcastBridgeTelemetry() {
+    if (sensorSseClients.size === 0) return;
+    const payload = `data: ${JSON.stringify(getBridgeSnapshot())}\n\n`;
+    for (const client of sensorSseClients) {
+        try {
+            client.write(payload);
+        } catch {
+            sensorSseClients.delete(client);
+        }
+    }
+}
+
+app.post('/api/sensors/bridge', (req, res) => {
+    const body = req.body;
+    if (!body || typeof body !== 'object') {
+        return res.status(400).json({ error: 'invalid_sensor_payload' });
+    }
+
+    bridgeTelemetry = {
+        lastUpdateAt: Date.now(),
+        cadenceStatus: body.cadenceStatus || 'disconnected',
+        speedStatus: body.speedStatus || 'disconnected',
+        hrStatus: body.hrStatus || 'disconnected',
+        cadenceDevice: body.cadenceDevice || null,
+        speedDevice: body.speedDevice || null,
+        hrDevice: body.hrDevice || null,
+        rpm: Number(body.rpm) || 0,
+        speedMph: Number(body.speedMph) || 0,
+        distanceMiles: Number(body.distanceMiles) || 0,
+        hr: Number(body.hr) || 0,
+    };
+
+    broadcastBridgeTelemetry();
+    return res.json({ ok: true, resetRequestedAt: bridgeResetRequestedAt });
+});
+
+app.post('/api/sensors/bridge/reset', (_req, res) => {
+    bridgeResetRequestedAt = Date.now();
+    bridgeTelemetry = {
+        ...bridgeTelemetry,
+        cadenceStatus: 'disconnected',
+        speedStatus: 'disconnected',
+        hrStatus: 'disconnected',
+        cadenceDevice: null,
+        speedDevice: null,
+        hrDevice: null,
+        rpm: 0,
+        speedMph: 0,
+        distanceMiles: 0,
+        hr: 0,
+    };
+    broadcastBridgeTelemetry();
+    return res.json({ ok: true, resetRequestedAt: bridgeResetRequestedAt });
+});
+
+app.get('/api/sensors/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    sensorSseClients.add(res);
+    res.write(`data: ${JSON.stringify(getBridgeSnapshot())}\n\n`);
+
+    const keepAlive = setInterval(() => {
+        try {
+            res.write(': ping\n\n');
+        } catch {
+            clearInterval(keepAlive);
+            sensorSseClients.delete(res);
+        }
+    }, 15000);
+
+    req.on('close', () => {
+        clearInterval(keepAlive);
+        sensorSseClients.delete(res);
+    });
+});
+
 // Server-side pattern library persistence
 app.get('/api/patterns', (_req, res) => {
     try {

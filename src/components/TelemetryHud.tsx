@@ -24,6 +24,12 @@ interface TelemetryHudProps {
   cadenceStatus: SensorStatus;
   speedStatus: SensorStatus;
   hrStatus: SensorStatus;
+  bridgeOnline: boolean;
+  bridgeDevices: {
+    cadence: string | null;
+    speed: string | null;
+    hr: string | null;
+  };
   sensorError: string | null;
   rpm: number;
   speed: number;
@@ -63,6 +69,8 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
   cadenceStatus,
   speedStatus,
   hrStatus,
+  bridgeOnline,
+  bridgeDevices,
   sensorError,
   rpm,
   speed,
@@ -198,6 +206,16 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
     <div className="telemetry-hud-layer">
       {/* Top-Left Compact Sensor & Audio Pill Bar */}
       <div className="telemetry-top-pills">
+        {bridgeOnline && (
+          <span
+            className="th-pill th-pill--connected"
+            title={`Local Linux BLE bridge active — auto-connects Wahoo, Magene & Garmin sensors.\nCadence: ${bridgeDevices.cadence || 'scanning'}\nSpeed: ${bridgeDevices.speed || 'scanning'}\nHR: ${bridgeDevices.hr || 'scanning'}`}
+          >
+            <span className="th-dot" />
+            BLE Bridge
+          </span>
+        )}
+
         <button
           onClick={cadenceStatus === 'disconnected' ? connectCadence : disconnectCadence}
           className={`th-pill ${
@@ -208,11 +226,13 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
                 : ''
           }`}
           title={
-            cadenceStatus === 'connected'
-              ? 'Cadence connected — click to disconnect'
-              : cadenceStatus === 'connecting'
-                ? 'Pairing cadence — click to cancel'
-                : 'Connect Wahoo Cadence Sensor (BLE 0x1816)'
+            bridgeDevices.cadence && cadenceStatus === 'connected'
+              ? `Connected via BLE Bridge: ${bridgeDevices.cadence} (click ↺ Reset to rescan)`
+              : cadenceStatus === 'connected'
+                ? 'Cadence connected — click to disconnect'
+                : cadenceStatus === 'connecting'
+                  ? 'Pairing cadence — click to cancel'
+                  : 'Connect Wahoo / Magene Cadence Sensor (BLE 0x1816)'
           }
         >
           <span className="th-dot" />
