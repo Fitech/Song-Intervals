@@ -219,33 +219,37 @@ class BleBridge:
         self.cooldown_until[address] = time.monotonic() + 3.0
         self._dirty_event.set()
 
-    async def _try_connect_device(self, ble_device: object, address: str, name: str, adv_uuids: Set[str]) -> None:
+    async def _try_connect_device(
+        self, ble_device: object, address: str, name: str, adv_uuids: Set[str], rssi: int = -100
+    ) -> float:
+        t_start = time.monotonic()
         if address in self.sensors:
-            return
+            return 0.0
         missing = self._missing_roles()
         if not missing:
-            return
+            return 0.0
 
         # Skip if we already learned this device's exact roles and none are missing
         cached_roles = self.device_roles_cache.get(address)
         if cached_roles and not (cached_roles & missing):
-            return
+            return 0.0
 
         # Quick name-based pre-check when only one CSC slot is missing
         lname = name.lower()
         if CSC_SERVICE_UUID in adv_uuids and HR_SERVICE_UUID not in adv_uuids:
             if "speed" in lname and "cadence" not in lname and "speed" not in missing:
-                return
+                return 0.0
             if "cadence" in lname and "speed" not in lname and "cadence" not in missing:
-                return
+                return 0.0
 
-        log.info("Connecting to %s (%s)...", name, address)
-        # Pass the BLEDevice object directly with generous timeout so BlueZ finishes
-        # GATT service discovery cleanly even over weak RF links (-75 to -85 dBm)
+        log.info("Connecting to %s (%s, rssi=%d)...", name, address, rssi)
+        # Pass the BLEDevice object directly with a 65s timeout: Wahoo RPM sensors negotiate
+        # a slow coin-cell connection interval (~1s), so BlueZ 5.72 full GATT discovery can
+        # legitimately take 30-45s even at -52 dBm before ServicesResolved flips to True.
         client = BleakClient(
             ble_device,
             disconnected_callback=lambda c: self._on_disconnected(address, c),
-            timeout=30.0,
+            timeout=65.0,
         )
 
         try:
@@ -255,7 +259,7 @@ class BleBridge:
                 self.fail_counts[address] = fails
                 backoff = min(60.0, 15.0 * (2 ** (fails - 1)))
                 self.cooldown_until[address] = time.monotonic() + backoff
-                return
+                return time.monotonic() - t_start
 
             services = client.services
             service_uuids = {s.uuid.lower() for s in services}
@@ -327,12 +331,17 @@ class BleBridge:
                 await client.disconnect()
                 # Longer cooldown for watches whose Broadcast HR isn't currently turned on
                 self.cooldown_until[address] = time.monotonic() + (20.0 if not discovered_roles else 12.0)
-                return
+                return time.monotonic() - t_start
 
             sensor.roles = assigned_roles
             self.fail_counts.pop(address, None)
-            log.info("Connected %s (%s) -> roles=%s", name, address, sorted(assigned_roles))
+            elapsed = time.monotonic() - t_start
+            log.info("Connected %s (%s) -> roles=%s in %.1fs", name, address, sorted(assigned_roles), elapsed)
             self._dirty_event.set()
+            return elapsed
+        except asyncio.CancelledError:
+            self.sensors.pop(address, None)
+            raise
         except Exception as exc:
             log.warning("Failed to connect %s (%s): %r", name, address, exc)
             self.sensors.pop(address, None)
@@ -345,16 +354,17 @@ class BleBridge:
                     log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", disc_exc)
                     self.needs_dbus_restart = True
                     self.stopping = True
-                    return
+                    return time.monotonic() - t_start
             if isinstance(exc, BrokenPipeError) or getattr(exc, "errno", None) in (9, 32):
                 log.error("D-Bus socket broken (%r); exiting so systemd restarts cleanly", exc)
                 self.needs_dbus_restart = True
                 self.stopping = True
-                return
+                return time.monotonic() - t_start
             fails = self.fail_counts.get(address, 0) + 1
             self.fail_counts[address] = fails
             backoff = min(60.0, 15.0 * (2 ** (fails - 1)))
             self.cooldown_until[address] = time.monotonic() + backoff
+            return time.monotonic() - t_start
 
     def _is_candidate(self, address: str, name: str, adv_uuids: Set[str], missing: Set[str]) -> bool:
         if address in self.sensors:
@@ -500,34 +510,52 @@ class BleBridge:
                 name = (getattr(dev, "name", None) or getattr(adv, "local_name", None) or addr).strip()
                 uuids = {u.lower() for u in (getattr(adv, "service_uuids", None) or [])}
                 if self._is_candidate(addr, name, uuids, missing):
-                    # Prefer explicit service-UUID matches first, then strongest RSSI
-                    priority = 0 if (CSC_SERVICE_UUID in uuids or HR_SERVICE_UUID in uuids) else 1
+                    # Connect fast HR watches first (~2s), then explicit CSC UUID matches, then name hints
+                    if HR_SERVICE_UUID in uuids:
+                        priority = 0
+                    elif CSC_SERVICE_UUID in uuids:
+                        priority = 1
+                    else:
+                        priority = 2
                     rssi = getattr(adv, "rssi", -100) or -100
-                    candidates.append((priority, -rssi, dev, addr, name, uuids))
+                    candidates.append((priority, -rssi, rssi, dev, addr, name, uuids))
 
             candidates.sort(key=lambda item: (item[0], item[1]))
 
-            for _prio, _neg_rssi, dev, addr, name, uuids in candidates:
+            for _prio, _neg_rssi, rssi, dev, addr, name, uuids in candidates:
                 if self.stopping or not self._missing_roles():
                     break
-                await self._try_connect_device(dev, addr, name, uuids)
+                elapsed = await self._try_connect_device(dev, addr, name, uuids, rssi=rssi)
                 await asyncio.sleep(0.5)
+                # If a slow GATT discovery (e.g. Wahoo ~30-45s) just ran, BlueZ will have expired
+                # the remaining temporary devices from this scan; rescan fresh instead of hitting "not found".
+                if elapsed > 10.0:
+                    break
 
-            # Pause longer between scans when at least one sensor is already streaming,
-            # so background scanning never starves or drops active sensors on the dongle
-            await asyncio.sleep(12.0 if self.sensors else 2.0)
+            # Pause between scans when at least one sensor is already streaming,
+            # unless we just connected and still have more sensors to bring online right away
+            await asyncio.sleep(8.0 if self.sensors else 2.0)
 
     async def run(self) -> None:
         log.info("Starting Song-Intervals Linux BLE Bridge -> %s", SERVER_URL)
-        pub_task = asyncio.create_task(self.publisher_loop())
-        scan_task = asyncio.create_task(self.scanner_loop())
+        self._pub_task = asyncio.create_task(self.publisher_loop())
+        self._scan_task = asyncio.create_task(self.scanner_loop())
         try:
-            await asyncio.gather(pub_task, scan_task)
+            await asyncio.gather(self._pub_task, self._scan_task)
+        except asyncio.CancelledError:
+            pass
         finally:
             self.stopping = True
-            pub_task.cancel()
-            scan_task.cancel()
+            self._pub_task.cancel()
+            self._scan_task.cancel()
+            await asyncio.gather(self._pub_task, self._scan_task, return_exceptions=True)
             await self.disconnect_all(reset_distance=False)
+
+    def request_stop(self) -> None:
+        self.stopping = True
+        for t in (getattr(self, "_scan_task", None), getattr(self, "_pub_task", None)):
+            if t and not t.done():
+                t.cancel()
 
 
 async def main() -> None:
@@ -535,7 +563,7 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, lambda: setattr(bridge, "stopping", True))
+            loop.add_signal_handler(sig, bridge.request_stop)
         except NotImplementedError:
             pass
     await bridge.run()
