@@ -217,7 +217,7 @@ class BleBridge:
         self.cooldown_until[address] = time.monotonic() + 3.0
         self._dirty_event.set()
 
-    async def _try_connect_device(self, address: str, name: str, adv_uuids: Set[str]) -> None:
+    async def _try_connect_device(self, ble_device: object, address: str, name: str, adv_uuids: Set[str]) -> None:
         if address in self.sensors:
             return
         missing = self._missing_roles()
@@ -238,10 +238,11 @@ class BleBridge:
                 return
 
         log.info("Connecting to %s (%s)...", name, address)
+        # Pass the BLEDevice object directly so bleak uses its BlueZ D-Bus path without rescanning
         client = BleakClient(
-            address,
+            ble_device,
             disconnected_callback=lambda c: self._on_disconnected(address, c),
-            timeout=10.0,
+            timeout=15.0,
         )
 
         try:
@@ -326,7 +327,7 @@ class BleBridge:
             log.info("Connected %s (%s) -> roles=%s", name, address, sorted(assigned_roles))
             self._dirty_event.set()
         except Exception as exc:
-            log.warning("Failed to connect %s (%s): %s", name, address, exc)
+            log.warning("Failed to connect %s (%s): %r", name, address, exc)
             self.sensors.pop(address, None)
             try:
                 if client.is_connected:
@@ -450,38 +451,46 @@ class BleBridge:
                 await asyncio.sleep(1.5)
                 continue
 
+            live_seen: Dict[str, Tuple[object, object]] = {}
+
+            def on_detect(dev: object, adv: object) -> None:
+                addr = getattr(dev, "address", None)
+                if addr:
+                    live_seen[addr] = (dev, adv)
+
             try:
-                found: Dict[str, Tuple[object, object]] = await BleakScanner.discover(
-                    timeout=SCAN_SECONDS,
-                    return_adv=True,
-                )
+                scanner = BleakScanner(detection_callback=on_detect)
+                await scanner.start()
+                await asyncio.sleep(SCAN_SECONDS)
+                await scanner.stop()
             except Exception as exc:
-                log.warning("BLE scan error: %s", exc)
+                log.warning("BLE scan error: %r", exc)
                 await asyncio.sleep(3.0)
                 continue
 
             if self.stopping:
                 break
 
-            # Brief settle pause after scan stops before connecting (important on RTL8761B)
-            await asyncio.sleep(0.35)
+            # Brief settle pause after scan stops before connecting
+            await asyncio.sleep(0.4)
 
             candidates = []
-            for addr, (dev, adv) in found.items():
+            for addr, (dev, adv) in live_seen.items():
                 name = (getattr(dev, "name", None) or getattr(adv, "local_name", None) or addr).strip()
                 uuids = {u.lower() for u in (getattr(adv, "service_uuids", None) or [])}
                 if self._is_candidate(addr, name, uuids, missing):
-                    # Prefer explicit service-UUID matches first
+                    # Prefer explicit service-UUID matches first, then strongest RSSI
                     priority = 0 if (CSC_SERVICE_UUID in uuids or HR_SERVICE_UUID in uuids) else 1
-                    candidates.append((priority, addr, name, uuids))
+                    rssi = getattr(adv, "rssi", -100) or -100
+                    candidates.append((priority, -rssi, dev, addr, name, uuids))
 
-            candidates.sort(key=lambda item: item[0])
+            candidates.sort(key=lambda item: (item[0], item[1]))
 
-            for _prio, addr, name, uuids in candidates:
+            for _prio, _neg_rssi, dev, addr, name, uuids in candidates:
                 if self.stopping or not self._missing_roles():
                     break
-                await self._try_connect_device(addr, name, uuids)
-                await asyncio.sleep(0.3)
+                await self._try_connect_device(dev, addr, name, uuids)
+                await asyncio.sleep(0.4)
 
             await asyncio.sleep(1.0)
 
