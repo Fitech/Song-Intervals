@@ -1,5 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { RoadScene } from './components/RoadScene';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MotivationalOverlay } from './components/MotivationalOverlay';
 import { SpotifyProvider, useSpotify } from './context/SpotifyContext';
 import { PatternProvider, usePattern } from './context/PatternContext';
@@ -12,6 +11,13 @@ import {
 } from './hooks/useBluetoothSensors';
 import { useAudioAnalyzer } from './hooks/useAudioAnalyzer';
 import { useGamepadController } from './hooks/useGamepadController';
+import {
+  getThemeById,
+  getNextThemeId,
+  loadSavedThemeId,
+  saveThemeId,
+} from './themes/registry';
+import type { ThemeId, UpcomingIntensityPoint } from './themes/types';
 
 import ParticleExplosion from './components/ParticleExplosion';
 import WorkModeSpinners from './components/WorkModeSpinners';
@@ -19,12 +25,14 @@ import WorkModeSpinners from './components/WorkModeSpinners';
 function AppContent() {
   const [intensity, setIntensity] = useState(0);
   const [isAutoIntensity, setIsAutoIntensity] = useState(false); // Put on hold by default so Recorded Song Patterns drive intensity
+  const [activeThemeId, setActiveThemeId] = useState<ThemeId>(loadSavedThemeId);
   const [timelineHistory, setTimelineHistory] = useState<number[]>([]);
   const [activeMessage, setActiveMessage] = useState<string | null>(null);
   const {
     dominantColor,
     currentTrack,
     position,
+    isPlaying,
     togglePlay,
     nextTrack,
     previousTrack,
@@ -191,10 +199,42 @@ function AppContent() {
   }, []);
 
   // Use pattern playback hook (only applies when not recording)
-  useSongPattern({
+  const { activePatternEvents } = useSongPattern({
     onIntensityChange: isRecording ? () => { } : handlePatternIntensity,
     onMessageTrigger: isRecording ? () => { } : handlePatternMessage
   });
+
+  // Compute upcoming intensity events (next ~20s) for look-ahead themes like 2D Mountain Trail
+  const upcomingPattern = useMemo<UpcomingIntensityPoint[]>(() => {
+    if (!isPlaying || isRecording || isAutoIntensity || activePatternEvents.length === 0) {
+      return [];
+    }
+    const points: UpcomingIntensityPoint[] = [];
+    let currentLevel: number | null = null;
+    for (let i = 0; i < activePatternEvents.length; i++) {
+      const ev = activePatternEvents[i];
+      if (ev.type !== 'intensity') continue;
+      const level = (ev.data as { level: number }).level;
+      const offsetMs = ev.timestamp - position;
+      if (offsetMs <= 0) {
+        currentLevel = level;
+      } else if (offsetMs <= 22000) {
+        if (points.length === 0 && currentLevel !== null) {
+          points.push({ offsetMs: 0, level: currentLevel });
+        }
+        points.push({ offsetMs, level });
+      } else {
+        break;
+      }
+    }
+    if (points.length === 0 && currentLevel !== null) {
+      points.push({ offsetMs: 0, level: currentLevel });
+    }
+    return points;
+  }, [isPlaying, isRecording, isAutoIntensity, activePatternEvents, position]);
+
+  const activeTheme = useMemo(() => getThemeById(activeThemeId), [activeThemeId]);
+  const ActiveScene = activeTheme.component;
 
   const showStatusBanner = useCallback((banner: string) => {
     if (messageTimeoutRef.current) {
@@ -286,6 +326,26 @@ function AppContent() {
     }
   }, [playPlaylist, togglePlay]);
 
+  const handleSelectTheme = useCallback(
+    (nextId: ThemeId) => {
+      setActiveThemeId(nextId);
+      saveThemeId(nextId);
+      const nextTheme = getThemeById(nextId);
+      showStatusBanner(`${nextTheme.icon} ${nextTheme.name.toUpperCase()}`);
+    },
+    [showStatusBanner]
+  );
+
+  const handleCycleTheme = useCallback(() => {
+    setActiveThemeId((prev) => {
+      const nextId = getNextThemeId(prev);
+      saveThemeId(nextId);
+      const nextTheme = getThemeById(nextId);
+      showStatusBanner(`${nextTheme.icon} ${nextTheme.name.toUpperCase()}`);
+      return nextId;
+    });
+  }, [showStatusBanner]);
+
   const gamepad = useGamepadController({
     intensityUp: () => stepManualIntensity(1),
     intensityDown: () => stepManualIntensity(-1),
@@ -299,6 +359,7 @@ function AppContent() {
     playPause: handleGamepadPlayPause,
     bannerBurn: () => triggerBannerMessage('🔥 BURN 🔥', 'GAMEPAD_BURN'),
     bannerRecover: () => triggerBannerMessage('RECOVER', 'GAMEPAD_RECOVER'),
+    cycleTheme: handleCycleTheme,
   });
 
   useEffect(() => {
@@ -314,6 +375,12 @@ function AppContent() {
       }
 
       const key = event.key;
+
+      // Cycle visual theme with 'T'
+      if (key === 't' || key === 'T') {
+        handleCycleTheme();
+        return;
+      }
 
       // Toggle Auto 1-10 mode with 'A'
       if (key === 'a' || key === 'A') {
@@ -356,7 +423,7 @@ function AppContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePatternRecording, applyManualIntensity, triggerBannerMessage]);
+  }, [togglePatternRecording, applyManualIntensity, triggerBannerMessage, handleCycleTheme]);
 
   // Guard against accidental mouse Back/Forward thumb buttons & history Back navigation
   useEffect(() => {
@@ -394,18 +461,27 @@ function AppContent() {
 
   return (
     <div className="dashboard-container relative overflow-hidden bg-gray-900 w-full h-screen">
-      <RoadScene
+      <ActiveScene
+        key={activeTheme.id}
         intensity={intensity}
         dominantColor={dominantColor}
         rpm={rpm}
+        speed={speed}
+        hr={hr}
+        hrZone={hrZone}
+        audioMetrics={audioMetrics}
         sampleAudioFrame={sampleAudioFrame}
+        upcomingPattern={upcomingPattern}
+        isPlaying={isPlaying}
       />
       <MotivationalOverlay intensity={intensity} message={activeMessage} />
-      {intensity === 8 && <ParticleExplosion variant="subtle" />}
-      {intensity === 9 && <ParticleExplosion variant="medium" />}
-      {intensity >= 10 && <ParticleExplosion variant="normal" />}
-      {intensity >= 3 && <WorkModeSpinners />}
+      {activeTheme.useGlobalEffects && intensity === 8 && <ParticleExplosion variant="subtle" />}
+      {activeTheme.useGlobalEffects && intensity === 9 && <ParticleExplosion variant="medium" />}
+      {activeTheme.useGlobalEffects && intensity >= 10 && <ParticleExplosion variant="normal" />}
+      {activeTheme.useGlobalEffects && intensity >= 3 && <WorkModeSpinners />}
       <TelemetryHud
+        activeThemeId={activeThemeId}
+        onSelectTheme={handleSelectTheme}
         cadenceStatus={cadenceStatus}
         speedStatus={speedStatus}
         hrStatus={hrStatus}

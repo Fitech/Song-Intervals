@@ -1,14 +1,10 @@
 import React, { useRef, useMemo } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { AudioFrame } from '../hooks/useAudioAnalyzer';
+import type { ThemeSceneProps } from '../themes/types';
 
-interface RoadSceneProps {
-    intensity: number;
-    dominantColor: [number, number, number] | null;
-    rpm?: number;
-    sampleAudioFrame?: () => AudioFrame;
-}
+type RoadSceneProps = Pick<ThemeSceneProps, 'intensity' | 'dominantColor'> &
+    Partial<Omit<ThemeSceneProps, 'intensity' | 'dominantColor'>>;
 
 const ROAD_WIDTH = 5;
 const START_Z = -50;

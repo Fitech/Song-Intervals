@@ -1495,6 +1495,70 @@ body {
   color: #38bdf8;
 }
 
+.th-theme-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.th-pill--theme-active {
+  background: rgba(129, 140, 248, 0.26);
+  border-color: #818cf8;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.4);
+}
+
+/* Mountain Trail 2D upper-center Intensity & Grade Badge */
+.trail-grade-hud {
+  position: fixed;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 20px 8px 18px;
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.74);
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.trail-grade-level {
+  font-size: 3rem;
+  font-weight: 900;
+  line-height: 1;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.trail-grade-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.15;
+}
+
+.trail-grade-label {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.trail-grade-pct {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .th-select {
   padding: 4px 9px;
   border-radius: 999px;

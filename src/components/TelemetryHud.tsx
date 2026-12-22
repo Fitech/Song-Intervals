@@ -18,9 +18,13 @@ import {
   GAMEPAD_ACTIONS,
   formatGamepadToken,
 } from '../hooks/useGamepadController';
+import type { ThemeId } from '../themes/types';
+import { THEMES } from '../themes/registry';
 import SpotifyPlayer from './SpotifyPlayer';
 
 interface TelemetryHudProps {
+  activeThemeId: ThemeId;
+  onSelectTheme: (id: ThemeId) => void;
   cadenceStatus: SensorStatus;
   speedStatus: SensorStatus;
   hrStatus: SensorStatus;
@@ -66,6 +70,8 @@ interface TelemetryHudProps {
 }
 
 export const TelemetryHud: React.FC<TelemetryHudProps> = ({
+  activeThemeId,
+  onSelectTheme,
   cadenceStatus,
   speedStatus,
   hrStatus,
@@ -369,6 +375,26 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
             ? `🎮 SNES: ${gamepad.lastTriggeredLabel || 'Connected'}`
             : '🎮 SNES Pad'}
         </button>
+
+        <span className="th-divider" />
+
+        <div className="th-theme-group" role="group" aria-label="Visual Theme">
+          {THEMES.map((theme) => {
+            const isActive = theme.id === activeThemeId;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                onClick={() => onSelectTheme(theme.id)}
+                className={`th-pill ${isActive ? 'th-pill--theme-active' : ''}`}
+                title={`${theme.name} — ${theme.description} (press T to switch)`}
+              >
+                <span>{theme.icon}</span>
+                <span>{theme.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {isGamepadModalOpen && (

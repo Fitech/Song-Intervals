@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useMemo } from 'react';
 import { usePattern } from '../context/PatternContext';
 import type { PatternEvent } from '../context/PatternContext';
 import { useSpotify } from '../context/SpotifyContext';
@@ -95,10 +95,17 @@ export const useSongPattern = ({ onIntensityChange, onMessageTrigger }: UseSongP
         }
     }, [position, isPlaying, onIntensityChange, onMessageTrigger]);
 
+    const activePatternEvents = useMemo<PatternEvent[]>(() => {
+        if (!currentTrack) return [];
+        const savedPattern = getPatternForTrack(currentTrack.id);
+        const rawEvents = savedPattern ? savedPattern.events : getDefaultPattern();
+        return [...rawEvents].sort((a, b) => a.timestamp - b.timestamp);
+    }, [currentTrack, patternLibrary, getPatternForTrack, getDefaultPattern]);
+
     const resetAppliedEvents = useCallback(() => {
         lastAppliedIntensityIdxRef.current = -1;
         appliedMessagesRef.current.clear();
     }, []);
 
-    return { resetAppliedEvents };
+    return { resetAppliedEvents, activePatternEvents };
 };

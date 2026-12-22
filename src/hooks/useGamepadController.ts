@@ -12,7 +12,8 @@ export type GamepadActionId =
   | 'toggleRecord'
   | 'playPause'
   | 'bannerBurn'
-  | 'bannerRecover';
+  | 'bannerRecover'
+  | 'cycleTheme';
 
 export interface GamepadActionMeta {
   id: GamepadActionId;
@@ -33,6 +34,7 @@ export const GAMEPAD_ACTIONS: GamepadActionMeta[] = [
   { id: 'nextTrack', label: 'Next Track', shortFeedback: 'Next' },
   { id: 'bannerBurn', label: '🔥 BURN 🔥 Banner', shortFeedback: 'BURN' },
   { id: 'bannerRecover', label: 'RECOVER Banner', shortFeedback: 'RECOVER' },
+  { id: 'cycleTheme', label: 'Switch Visual Theme', shortFeedback: 'Theme' },
 ];
 
 export const DEFAULT_GAMEPAD_BINDINGS: Record<GamepadActionId, string> = {
@@ -48,6 +50,7 @@ export const DEFAULT_GAMEPAD_BINDINGS: Record<GamepadActionId, string> = {
   playPause: 'BTN_9',
   bannerBurn: 'DPAD_RIGHT',
   bannerRecover: 'DPAD_LEFT',
+  cycleTheme: '',
 };
 
 const STORAGE_KEY = 'snes_gamepad_bindings_v1';
@@ -83,6 +86,9 @@ const SHORT_TOKEN_LABELS: Record<string, string> = {
 };
 
 export function formatGamepadToken(token: string): string {
+  if (!token) {
+    return 'Unbound';
+  }
   if (TOKEN_LABELS[token]) {
     return TOKEN_LABELS[token];
   }
@@ -277,7 +283,7 @@ export function useGamepadController(
           } else {
             for (const token of risingTokens) {
               for (const meta of GAMEPAD_ACTIONS) {
-                if (bindingsRef.current[meta.id] === token) {
+                if (bindingsRef.current[meta.id] && bindingsRef.current[meta.id] === token) {
                   handlersRef.current[meta.id]();
                   setLastTriggeredLabel(
                     `${formatShortToken(token)} → ${meta.shortFeedback}`
