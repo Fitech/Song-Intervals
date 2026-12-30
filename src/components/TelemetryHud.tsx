@@ -20,11 +20,17 @@ import {
 } from '../hooks/useGamepadController';
 import type { ThemeId } from '../themes/types';
 import { THEMES } from '../themes/registry';
+import type { IntervalWorkoutState } from '../hooks/useIntervalWorkout';
 import SpotifyPlayer from './SpotifyPlayer';
+import IntervalTimerPanel from './IntervalTimerPanel';
+import IntervalSetupModal from './IntervalSetupModal';
 
 interface TelemetryHudProps {
   activeThemeId: ThemeId;
   onSelectTheme: (id: ThemeId) => void;
+  intervalWorkout: IntervalWorkoutState;
+  isIntervalModalOpen: boolean;
+  setIsIntervalModalOpen: (open: boolean) => void;
   cadenceStatus: SensorStatus;
   speedStatus: SensorStatus;
   hrStatus: SensorStatus;
@@ -72,6 +78,9 @@ interface TelemetryHudProps {
 export const TelemetryHud: React.FC<TelemetryHudProps> = ({
   activeThemeId,
   onSelectTheme,
+  intervalWorkout,
+  isIntervalModalOpen,
+  setIsIntervalModalOpen,
   cadenceStatus,
   speedStatus,
   hrStatus,
@@ -378,6 +387,20 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
 
         <span className="th-divider" />
 
+        <button
+          type="button"
+          onClick={() => setIsIntervalModalOpen(true)}
+          className={`th-pill ${intervalWorkout.isActive ? 'th-pill--interval-active' : ''}`}
+          title="Standalone Interval Timer Mode (Tabata, 30/30, Custom — no Spotify or app audio needed; shortcut: I)"
+        >
+          <span className="th-dot" />
+          {intervalWorkout.isActive
+            ? `⏱️ ${intervalWorkout.workoutName}`
+            : '⏱️ Intervals'}
+        </button>
+
+        <span className="th-divider" />
+
         <div className="th-theme-group" role="group" aria-label="Visual Theme">
           {THEMES.map((theme) => {
             const isActive = theme.id === activeThemeId;
@@ -484,6 +507,12 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         </div>
       )}
 
+      <IntervalSetupModal
+        isOpen={isIntervalModalOpen}
+        onClose={() => setIsIntervalModalOpen(false)}
+        workout={intervalWorkout}
+      />
+
       {(sensorError || audioError) && (
         <div className="telemetry-error-toast">{sensorError || audioError}</div>
       )}
@@ -565,9 +594,16 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         </div>
       </div>
 
-      {/* Bottom-Right Stacked Audio Spectrum + Spotify Player */}
+      {/* Bottom-Right: Standalone Interval Timer Panel OR Audio Spectrum + Spotify Player */}
       <div className="telemetry-corner telemetry-corner--right">
-        <div className={`th-card th-card--eq ${audioMetrics.isDropHit ? 'th-card--drop' : ''}`}>
+        {intervalWorkout.isActive ? (
+          <IntervalTimerPanel
+            workout={intervalWorkout}
+            onOpenSetup={() => setIsIntervalModalOpen(true)}
+          />
+        ) : (
+          <>
+            <div className={`th-card th-card--eq ${audioMetrics.isDropHit ? 'th-card--drop' : ''}`}>
           <div className="th-card-header th-eq-header">
             <span>AUDIO SPECTRUM</span>
             <div className="th-eq-header-right">
@@ -723,6 +759,8 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         </div>
 
         <SpotifyPlayer />
+          </>
+        )}
       </div>
 
       {/* Full-Width Bottom Ride Intensity Log across the entire screen */}

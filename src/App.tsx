@@ -11,6 +11,7 @@ import {
 } from './hooks/useBluetoothSensors';
 import { useAudioAnalyzer } from './hooks/useAudioAnalyzer';
 import { useGamepadController } from './hooks/useGamepadController';
+import { useIntervalWorkout } from './hooks/useIntervalWorkout';
 import {
   getThemeById,
   getNextThemeId,
@@ -26,6 +27,7 @@ function AppContent() {
   const [intensity, setIntensity] = useState(0);
   const [isAutoIntensity, setIsAutoIntensity] = useState(false); // Put on hold by default so Recorded Song Patterns drive intensity
   const [activeThemeId, setActiveThemeId] = useState<ThemeId>(loadSavedThemeId);
+  const [isIntervalModalOpen, setIsIntervalModalOpen] = useState(false);
   const [timelineHistory, setTimelineHistory] = useState<number[]>([]);
   const [activeMessage, setActiveMessage] = useState<string | null>(null);
   const {
@@ -126,8 +128,34 @@ function AppContent() {
     }
   }, [currentTrack?.id, resetSongSegmenter]);
 
+  const showStatusBanner = useCallback((banner: string) => {
+    if (messageTimeoutRef.current) {
+      clearTimeout(messageTimeoutRef.current);
+    }
+    setActiveMessage(banner);
+    messageTimeoutRef.current = setTimeout(() => {
+      setActiveMessage(null);
+    }, 2000);
+  }, []);
+
+  const handleIntervalIntensity = useCallback((level: number) => {
+    setIsAutoIntensity(false);
+    setIntensity(Math.max(1, Math.min(10, Math.round(level))));
+  }, []);
+
+  // Standalone Interval Timer Mode (Tabata, 30/30, 40/20, Custom — no Spotify/audio needed)
+  const intervalWorkout = useIntervalWorkout({
+    onIntensityChange: handleIntervalIntensity,
+    onBannerMessage: showStatusBanner,
+  });
+
+  const intervalActiveRef = useRef(intervalWorkout.isActive);
   useEffect(() => {
-    if (!isAutoIntensity) return;
+    intervalActiveRef.current = intervalWorkout.isActive;
+  }, [intervalWorkout.isActive]);
+
+  useEffect(() => {
+    if (!isAutoIntensity || intervalWorkout.isActive) return;
     if (!hasActiveSensors && !hasActiveAudio) return;
 
     let nextLevel = 2;
@@ -145,6 +173,7 @@ function AppContent() {
     setIntensity(Math.max(1, Math.min(10, nextLevel)));
   }, [
     isAutoIntensity,
+    intervalWorkout.isActive,
     hasActiveSensors,
     hasActiveAudio,
     rpm,
@@ -183,12 +212,13 @@ function AppContent() {
 
   // Callbacks for pattern playback (Recorded Song Patterns or Default Pattern)
   const handlePatternIntensity = useCallback((level: number) => {
-    if (!isAutoIntensity) {
+    if (!isAutoIntensity && !intervalActiveRef.current) {
       setIntensity(level);
     }
   }, [isAutoIntensity]);
 
   const handlePatternMessage = useCallback((message: string) => {
+    if (intervalActiveRef.current) return;
     setActiveMessage(message);
     if (messageTimeoutRef.current) {
       clearTimeout(messageTimeoutRef.current);
@@ -198,14 +228,17 @@ function AppContent() {
     }, 2000);
   }, []);
 
-  // Use pattern playback hook (only applies when not recording)
+  // Use pattern playback hook (only applies when not recording and not in Interval Timer Mode)
   const { activePatternEvents } = useSongPattern({
-    onIntensityChange: isRecording ? () => { } : handlePatternIntensity,
-    onMessageTrigger: isRecording ? () => { } : handlePatternMessage
+    onIntensityChange: isRecording || intervalWorkout.isActive ? () => { } : handlePatternIntensity,
+    onMessageTrigger: isRecording || intervalWorkout.isActive ? () => { } : handlePatternMessage
   });
 
-  // Compute upcoming intensity events (next ~20s) for look-ahead themes like 2D Mountain Trail
+  // Compute upcoming intensity events (next ~22s) for look-ahead themes like 2D Mountain Trail
   const upcomingPattern = useMemo<UpcomingIntensityPoint[]>(() => {
+    if (intervalWorkout.isActive) {
+      return intervalWorkout.upcomingPattern;
+    }
     if (!isPlaying || isRecording || isAutoIntensity || activePatternEvents.length === 0) {
       return [];
     }
@@ -231,20 +264,18 @@ function AppContent() {
       points.push({ offsetMs: 0, level: currentLevel });
     }
     return points;
-  }, [isPlaying, isRecording, isAutoIntensity, activePatternEvents, position]);
+  }, [
+    intervalWorkout.isActive,
+    intervalWorkout.upcomingPattern,
+    isPlaying,
+    isRecording,
+    isAutoIntensity,
+    activePatternEvents,
+    position,
+  ]);
 
   const activeTheme = useMemo(() => getThemeById(activeThemeId), [activeThemeId]);
   const ActiveScene = activeTheme.component;
-
-  const showStatusBanner = useCallback((banner: string) => {
-    if (messageTimeoutRef.current) {
-      clearTimeout(messageTimeoutRef.current);
-    }
-    setActiveMessage(banner);
-    messageTimeoutRef.current = setTimeout(() => {
-      setActiveMessage(null);
-    }, 2000);
-  }, []);
 
   const applyManualIntensity = useCallback(
     (level: number) => {
@@ -319,12 +350,16 @@ function AppContent() {
   );
 
   const handleGamepadPlayPause = useCallback(() => {
+    if (intervalActiveRef.current) {
+      intervalWorkout.togglePause();
+      return;
+    }
     if (!currentTrackRef.current) {
       playPlaylist();
     } else {
       togglePlay();
     }
-  }, [playPlaylist, togglePlay]);
+  }, [intervalWorkout.togglePause, playPlaylist, togglePlay]);
 
   const handleSelectTheme = useCallback(
     (nextId: ThemeId) => {
@@ -376,6 +411,19 @@ function AppContent() {
 
       const key = event.key;
 
+      // Toggle Standalone Interval Mode setup modal with 'I'
+      if (key === 'i' || key === 'I') {
+        setIsIntervalModalOpen((prev) => !prev);
+        return;
+      }
+
+      // Space pauses/resumes Interval Timer when Interval Mode is active
+      if (key === ' ' && intervalActiveRef.current) {
+        event.preventDefault();
+        intervalWorkout.togglePause();
+        return;
+      }
+
       // Cycle visual theme with 'T'
       if (key === 't' || key === 'T') {
         handleCycleTheme();
@@ -423,7 +471,7 @@ function AppContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePatternRecording, applyManualIntensity, triggerBannerMessage, handleCycleTheme]);
+  }, [togglePatternRecording, applyManualIntensity, triggerBannerMessage, handleCycleTheme, intervalWorkout.togglePause]);
 
   // Guard against accidental mouse Back/Forward thumb buttons & history Back navigation
   useEffect(() => {
@@ -472,7 +520,7 @@ function AppContent() {
         audioMetrics={audioMetrics}
         sampleAudioFrame={sampleAudioFrame}
         upcomingPattern={upcomingPattern}
-        isPlaying={isPlaying}
+        isPlaying={intervalWorkout.isActive ? intervalWorkout.isRunning : isPlaying}
       />
       <MotivationalOverlay intensity={intensity} message={activeMessage} />
       {activeTheme.useGlobalEffects && intensity === 8 && <ParticleExplosion variant="subtle" />}
@@ -482,6 +530,9 @@ function AppContent() {
       <TelemetryHud
         activeThemeId={activeThemeId}
         onSelectTheme={handleSelectTheme}
+        intervalWorkout={intervalWorkout}
+        isIntervalModalOpen={isIntervalModalOpen}
+        setIsIntervalModalOpen={setIsIntervalModalOpen}
         cadenceStatus={cadenceStatus}
         speedStatus={speedStatus}
         hrStatus={hrStatus}
