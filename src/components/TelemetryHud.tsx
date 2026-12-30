@@ -217,6 +217,29 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         ? `⚡ BUILD · L${audioMetrics.musicIntensity}`
         : `RECOVER · L${audioMetrics.musicIntensity}`;
 
+  const formatShortDevice = (name: string | null): string | null => {
+    if (!name) return null;
+    const trimmed = name.trim();
+    if (/^wahoo\s+cadence/i.test(trimmed)) return 'WAHOO';
+    if (/^wahoo\s+speed/i.test(trimmed)) return 'WAHOO';
+    if (/^forerunner/i.test(trimmed)) return 'GARMIN';
+    return trimmed.length > 11 ? trimmed.slice(0, 11).toUpperCase() : trimmed.toUpperCase();
+  };
+
+  const cadenceTag =
+    cadenceStatus === 'connecting'
+      ? `LINKING${formatShortDevice(bridgeDevices.cadence) ? ` · ${formatShortDevice(bridgeDevices.cadence)}` : '...'}`
+      : cadenceStatus === 'connected'
+        ? formatShortDevice(bridgeDevices.cadence) || 'LIVE'
+        : 'IDLE';
+
+  const speedTag =
+    speedStatus === 'connecting'
+      ? `LINKING${formatShortDevice(bridgeDevices.speed) ? ` · ${formatShortDevice(bridgeDevices.speed)}` : '...'}`
+      : isSpeedFromSensor
+        ? `${distanceMiles.toFixed(2)} MI${formatShortDevice(bridgeDevices.speed) ? ` · ${formatShortDevice(bridgeDevices.speed)}` : ''}`
+        : 'EST';
+
   return (
     <div className="telemetry-hud-layer">
       {/* Top-Left Compact Sensor & Audio Pill Bar */}
@@ -241,8 +264,8 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
                 : ''
           }`}
           title={
-            bridgeDevices.cadence && cadenceStatus === 'connected'
-              ? `Connected via BLE Bridge: ${bridgeDevices.cadence} (click ↺ Reset to rescan)`
+            bridgeDevices.cadence && cadenceStatus !== 'disconnected'
+              ? `${cadenceStatus === 'connecting' ? 'Connecting' : 'Connected'} via BLE Bridge: ${bridgeDevices.cadence} (click ↺ Reset to rescan)`
               : cadenceStatus === 'connected'
                 ? 'Cadence connected — click to disconnect'
                 : cadenceStatus === 'connecting'
@@ -254,7 +277,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
           {cadenceStatus === 'connected'
             ? 'Cadence ×'
             : cadenceStatus === 'connecting'
-              ? 'Pairing... ×'
+              ? 'Linking Cadence...'
               : '+ Cadence'}
         </button>
 
@@ -268,18 +291,20 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
                 : ''
           }`}
           title={
-            speedStatus === 'connected'
-              ? 'Speed sensor connected — click to disconnect'
-              : speedStatus === 'connecting'
-                ? 'Pairing speed sensor — click to cancel'
-                : 'Connect BLE Wheel Speed Sensor (0x1816)'
+            bridgeDevices.speed && speedStatus !== 'disconnected'
+              ? `${speedStatus === 'connecting' ? 'Connecting' : 'Connected'} via BLE Bridge: ${bridgeDevices.speed} (click ↺ Reset to rescan)`
+              : speedStatus === 'connected'
+                ? 'Speed sensor connected — click to disconnect'
+                : speedStatus === 'connecting'
+                  ? 'Pairing speed sensor — click to cancel'
+                  : 'Connect BLE Wheel Speed Sensor (0x1816)'
           }
         >
           <span className="th-dot" />
           {speedStatus === 'connected'
             ? 'Speed ×'
             : speedStatus === 'connecting'
-              ? 'Pairing... ×'
+              ? 'Linking Speed...'
               : '+ Speed'}
         </button>
 
@@ -293,18 +318,20 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
                 : ''
           }`}
           title={
-            hrStatus === 'connected'
-              ? 'Heart rate connected — click to disconnect'
-              : hrStatus === 'connecting'
-                ? 'Pairing heart rate — click to cancel'
-                : 'Connect Garmin FR165 Broadcast HR or BLE Strap (0x180D)'
+            bridgeDevices.hr && hrStatus !== 'disconnected'
+              ? `${hrStatus === 'connecting' ? 'Connecting' : 'Connected'} via BLE Bridge: ${bridgeDevices.hr} (click ↺ Reset to rescan)`
+              : hrStatus === 'connected'
+                ? 'Heart rate connected — click to disconnect'
+                : hrStatus === 'connecting'
+                  ? 'Pairing heart rate — click to cancel'
+                  : 'Connect Garmin FR165 Broadcast HR or BLE Strap (0x180D)'
           }
         >
           <span className="th-dot" />
           {hrStatus === 'connected'
             ? 'HR Connected ×'
             : hrStatus === 'connecting'
-              ? 'Pairing... ×'
+              ? 'Linking HR...'
               : '+ Heart Rate'}
         </button>
 
@@ -522,11 +549,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         <div className="th-card">
           <div className="th-card-header">
             <span>SPEED</span>
-            <span className="th-muted">
-              {isSpeedFromSensor
-                ? `${distanceMiles.toFixed(2)} MI`
-                : 'EST'}
-            </span>
+            <span className="th-muted">{speedTag}</span>
           </div>
           <div className="th-card-value-row">
             <span className="th-card-number">{speed.toFixed(1)}</span>
@@ -546,9 +569,7 @@ export const TelemetryHud: React.FC<TelemetryHudProps> = ({
         <div className="th-card">
           <div className="th-card-header">
             <span>CADENCE</span>
-            <span className="th-muted">
-              {cadenceStatus === 'connected' ? 'LIVE' : 'IDLE'}
-            </span>
+            <span className="th-muted">{cadenceTag}</span>
           </div>
           <div className="th-card-value-row">
             <span className="th-card-number">{rpm}</span>

@@ -43,6 +43,12 @@ COAST_TIMEOUT_S = 2.5
 MAX_VALID_RPM = 230.0
 MAX_VALID_MPH = 65.0
 
+# Multi-bike idle release thresholds (prevents a parked bike's Magene/Wahoo sensor from hogging a slot)
+IDLE_BIKE_SWAP_S = 30.0        # Drop an idle CSC sensor after 30s if the other CSC role IS moving
+IDLE_NEVER_MOVED_S = 45.0      # Drop a newly connected CSC sensor if it never reports motion for 45s
+IDLE_GENERAL_TIMEOUT_S = 180.0 # Drop any CSC sensor after 3 min of zero motion between rides
+ACTIVE_MOTION_WINDOW_S = 6.0   # Consider a role "actively moving" if it saw ticks within last 6s
+
 SERVER_URL = os.environ.get("SONG_INTERVALS_URL", "http://127.0.0.1:3001").rstrip("/")
 WHEEL_CIRCUMFERENCE_M = float(os.environ.get("WHEEL_CIRCUMFERENCE_M", "2.105"))
 SCAN_SECONDS = float(os.environ.get("BLE_SCAN_SECONDS", "4.0"))
@@ -111,6 +117,9 @@ class ConnectedSensor:
     client: BleakClient
     roles: Set[str] = field(default_factory=set)  # subset of {"cadence", "speed", "hr"}
     prev_csc: Optional[CscSample] = None
+    connected_at: float = field(default_factory=time.monotonic)
+    last_movement_at: float = field(default_factory=time.monotonic)
+    had_movement: bool = False
 
 
 class BleBridge:
@@ -119,6 +128,9 @@ class BleBridge:
         self.device_roles_cache: Dict[str, Set[str]] = {}
         self.cooldown_until: Dict[str, float] = {}
         self.fail_counts: Dict[str, int] = {}
+        self.idle_drop_counts: Dict[str, int] = {}
+        self.connecting_roles: Set[str] = set()
+        self.connecting_name: Optional[str] = None
         self.last_reset_ts: int = 0
         self.stopping = False
         self.needs_dbus_restart = False
@@ -169,6 +181,9 @@ class BleBridge:
                     raw_rpm = (delta_revs / (delta_ticks / TICKS_PER_SECOND)) * 60.0
                     if 0 <= raw_rpm <= MAX_VALID_RPM:
                         self.last_crank_ts = now
+                        sensor.last_movement_at = now
+                        sensor.had_movement = True
+                        self.idle_drop_counts.pop(address, None)
                         self.rpm = raw_rpm if self.rpm == 0 else self.rpm * 0.45 + raw_rpm * 0.55
                         changed = True
             else:
@@ -186,6 +201,9 @@ class BleBridge:
                     raw_mph = (dist_m / (delta_ticks / TICKS_PER_SECOND)) * 2.23693629
                     if 0 <= raw_mph <= MAX_VALID_MPH:
                         self.last_wheel_ts = now
+                        sensor.last_movement_at = now
+                        sensor.had_movement = True
+                        self.idle_drop_counts.pop(address, None)
                         self.speed_mph = raw_mph if self.speed_mph == 0 else self.speed_mph * 0.4 + raw_mph * 0.6
                         self.distance_miles += dist_m / 1609.344
                         changed = True
@@ -215,9 +233,89 @@ class BleBridge:
             self.speed_mph = 0.0
         if "hr" in sensor.roles and self._active_role_sensor("hr") is None:
             self.hr = 0
-        # Brief cooldown so we don't hammer a sleeping sensor immediately
-        self.cooldown_until[address] = time.monotonic() + 3.0
+        # Brief cooldown so we don't hammer a sleeping sensor immediately (preserve longer idle backoff if set)
+        self.cooldown_until[address] = max(
+            self.cooldown_until.get(address, 0.0),
+            time.monotonic() + 3.0,
+        )
         self._dirty_event.set()
+
+    def _infer_expected_roles(
+        self, address: str, name: str, adv_uuids: Set[str], missing: Set[str]
+    ) -> Set[str]:
+        cached = self.device_roles_cache.get(address)
+        if cached:
+            return cached & missing
+        lname = name.lower()
+        roles: Set[str] = set()
+        if HR_SERVICE_UUID in adv_uuids or any(h in lname for h in ("forerunner", "hrm", "tickr", "polar", "heart")):
+            if "hr" in missing:
+                roles.add("hr")
+        if CSC_SERVICE_UUID in adv_uuids or any(h in lname for h in CSC_NAME_HINTS):
+            if "cadence" in lname and "speed" not in lname and "cadence" in missing:
+                roles.add("cadence")
+            elif "speed" in lname and "cadence" not in lname and "speed" in missing:
+                roles.add("speed")
+            else:
+                roles |= missing & {"cadence", "speed"}
+        return roles
+
+    async def _check_idle_csc_sensors(self) -> None:
+        """Release parked/idle CSC sensors (e.g. road bike Magene) so the active bike wins its slot."""
+        now = time.monotonic()
+        cad_moving = self.rpm > 0 and (now - self.last_crank_ts) < ACTIVE_MOTION_WINDOW_S
+        spd_moving = self.speed_mph > 0 and (now - self.last_wheel_ts) < ACTIVE_MOTION_WINDOW_S
+
+        for addr, sensor in list(self.sensors.items()):
+            # Never auto-drop Heart Rate monitors for inactivity
+            if "hr" in sensor.roles and not (sensor.roles & {"cadence", "speed"}):
+                continue
+            csc_roles = sensor.roles & {"cadence", "speed"}
+            if not csc_roles:
+                continue
+
+            idle_for = now - sensor.last_movement_at
+            other_csc_moving = (
+                ("cadence" in csc_roles and "speed" not in csc_roles and spd_moving)
+                or ("speed" in csc_roles and "cadence" not in csc_roles and cad_moving)
+            )
+
+            reason: Optional[str] = None
+            if other_csc_moving and idle_for >= IDLE_BIKE_SWAP_S:
+                reason = f"idle {idle_for:.0f}s while other bike sensor is moving"
+            elif not sensor.had_movement and idle_for >= IDLE_NEVER_MOVED_S:
+                reason = f"no motion for {idle_for:.0f}s since connect"
+            elif idle_for >= IDLE_GENERAL_TIMEOUT_S:
+                reason = f"no motion for {idle_for:.0f}s (parked bike)"
+
+            if not reason:
+                continue
+
+            drops = self.idle_drop_counts.get(addr, 0) + 1
+            self.idle_drop_counts[addr] = drops
+            # Escalate cooldown when a parked sensor keeps advertising without motion (60s -> 150s -> 300s)
+            cooldown = 45.0 if other_csc_moving else min(300.0, 60.0 * (2 ** (drops - 1)))
+            self.cooldown_until[addr] = now + cooldown
+
+            log.info(
+                "Auto-releasing idle sensor %s (%s) roles=%s (%s); cooldown %.0fs",
+                sensor.name,
+                addr,
+                sorted(sensor.roles),
+                reason,
+                cooldown,
+            )
+            self.sensors.pop(addr, None)
+            if "cadence" in sensor.roles and self._active_role_sensor("cadence") is None:
+                self.rpm = 0.0
+            if "speed" in sensor.roles and self._active_role_sensor("speed") is None:
+                self.speed_mph = 0.0
+            self._dirty_event.set()
+            try:
+                if sensor.client.is_connected:
+                    await sensor.client.disconnect()
+            except Exception:
+                pass
 
     async def _try_connect_device(
         self, ble_device: object, address: str, name: str, adv_uuids: Set[str], rssi: int = -100
@@ -243,6 +341,9 @@ class BleBridge:
                 return 0.0
 
         log.info("Connecting to %s (%s, rssi=%d)...", name, address, rssi)
+        self.connecting_roles = self._infer_expected_roles(address, name, adv_uuids, missing)
+        self.connecting_name = name
+        self._dirty_event.set()
         # Pass the BLEDevice object directly with a 65s timeout: Wahoo RPM sensors negotiate
         # a slow coin-cell connection interval (~1s), so BlueZ 5.72 full GATT discovery can
         # legitimately take 30-45s even at -52 dBm before ServicesResolved flips to True.
@@ -365,6 +466,10 @@ class BleBridge:
             backoff = min(60.0, 15.0 * (2 ** (fails - 1)))
             self.cooldown_until[address] = time.monotonic() + backoff
             return time.monotonic() - t_start
+        finally:
+            self.connecting_roles = set()
+            self.connecting_name = None
+            self._dirty_event.set()
 
     def _is_candidate(self, address: str, name: str, adv_uuids: Set[str], missing: Set[str]) -> bool:
         if address in self.sensors:
@@ -407,6 +512,9 @@ class BleBridge:
             self.distance_miles = 0.0
         self.cooldown_until.clear()
         self.fail_counts.clear()
+        self.idle_drop_counts.clear()
+        self.connecting_roles = set()
+        self.connecting_name = None
         self._dirty_event.set()
 
     def build_payload(self) -> dict:
@@ -421,13 +529,17 @@ class BleBridge:
         spd_s = self._active_role_sensor("speed")
         hr_s = self._active_role_sensor("hr")
 
+        cad_status = "connected" if cad_s else ("connecting" if "cadence" in self.connecting_roles else "disconnected")
+        spd_status = "connected" if spd_s else ("connecting" if "speed" in self.connecting_roles else "disconnected")
+        hr_status = "connected" if hr_s else ("connecting" if "hr" in self.connecting_roles else "disconnected")
+
         return {
-            "cadenceStatus": "connected" if cad_s else "disconnected",
-            "speedStatus": "connected" if spd_s else "disconnected",
-            "hrStatus": "connected" if hr_s else "disconnected",
-            "cadenceDevice": cad_s.name if cad_s else None,
-            "speedDevice": spd_s.name if spd_s else None,
-            "hrDevice": hr_s.name if hr_s else None,
+            "cadenceStatus": cad_status,
+            "speedStatus": spd_status,
+            "hrStatus": hr_status,
+            "cadenceDevice": cad_s.name if cad_s else (self.connecting_name if cad_status == "connecting" else None),
+            "speedDevice": spd_s.name if spd_s else (self.connecting_name if spd_status == "connecting" else None),
+            "hrDevice": hr_s.name if hr_s else (self.connecting_name if hr_status == "connecting" else None),
             "rpm": round(self.rpm) if cad_s else 0,
             "speedMph": round(self.speed_mph, 1) if spd_s else 0.0,
             "distanceMiles": round(self.distance_miles, 3),
@@ -477,6 +589,9 @@ class BleBridge:
 
     async def scanner_loop(self) -> None:
         while not self.stopping:
+            # Always check for parked/idle bike sensors even when all roles appear filled
+            await self._check_idle_csc_sensors()
+
             missing = self._missing_roles()
             if not missing:
                 await asyncio.sleep(1.5)
